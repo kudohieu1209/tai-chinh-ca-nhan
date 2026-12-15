@@ -1362,6 +1362,7 @@ const GOAL_EMOJIS = ["🎯","💻","🏖️","🚗","📚","🏠","✈️","💍
 
 function GoalForm({ goal, onSave, onCancel }) {
   const t = useT();
+  const [original] = useState(goal || null);
   const [name, setName]       = useState(goal?.name    || "");
   const [emoji, setEmoji]     = useState(goal?.emoji   || "🎯");
   const [color, setColor]     = useState(goal?.color   || "#0A84FF");
@@ -1371,7 +1372,7 @@ function GoalForm({ goal, onSave, onCancel }) {
 
   const handleSave = () => {
     if (!name.trim() || target <= 0) return;
-    onSave({ id: goal?.id || Date.now(), name: name.trim(), emoji, color, current, target, monthly });
+    onSave({ id: original?.id ?? newLedgerId(), name: name.trim(), emoji, color, current, target, monthly }, original);
   };
 
   return (
@@ -1494,7 +1495,7 @@ function GoalRow({ goal, onEdit, onDelete }) {
         <button className="goal-action-btn" onClick={() => onEdit(goal)} title={t("Sửa", "Edit")}>
           <Icons.pencil size={13} />
         </button>
-        <button className="goal-action-btn danger" onClick={() => onDelete(goal.id)} title={t("Xóa", "Delete")}>
+        <button className="goal-action-btn danger" onClick={() => onDelete(goal.id, goal)} title={t("Xóa", "Delete")}>
           <Icons.trash size={13} />
         </button>
       </div>
@@ -1502,7 +1503,7 @@ function GoalRow({ goal, onEdit, onDelete }) {
   );
 }
 
-function Overview({ transactions, allTransactions, debts, budgets = [], goals, notes = "", quickTemplates = [], onSaveNotes, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
+function Overview({ transactions, allTransactions, debts, budgets = [], categories = [], goals, notes = "", quickTemplates = [], onSaveNotes, notesReadOnly, notesStatus, onRetryNotes, noteSync, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
   const tr = useCallback((vi, en) => {
     if (lang === "en") return en;
     if (lang === "zh") return zhDict[en] || en;
@@ -1514,6 +1515,8 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const [hoverDebt, setHoverDebt] = useState(null);
   const [debtView, setDebtView] = useState("owe");
   const [chartView, setChartView] = useState("day");
+  const { saving, submit } = useLedgerForm();
+  const [editTxError, setEditTxError] = useState("");
   const [editTx, setEditTx] = useState(null);
   const [editDesc, setEditDesc] = useState("");
   const [editAmount, setEditAmount] = useState(0);
@@ -1521,19 +1524,18 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const [editDate, setEditDate] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [debtModalOpen, setDebtModalOpen] = useState(false);
-  const [noteText, setNoteText] = useState(notes);
   const [showAddTx, setShowAddTx] = useState(false);
   const [addTxType, setAddTxType] = useState("expense");
   const [addTxDesc, setAddTxDesc] = useState("");
   const [addTxAmount, setAddTxAmount] = useState(0);
   const [addTxError, setAddTxError] = useState("");
   const [addTxCat, setAddTxCat] = useState(() => Object.keys(CATEGORIES)[0] || "Ăn uống");
-  const [addTxDate, setAddTxDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [addTxDate, setAddTxDate] = useState(() => localDateKey());
   const [showIncome, setShowIncome] = useState(false);
   const [incDesc, setIncDesc] = useState("");
   const [incAmount, setIncAmount] = useState(0);
   const [incError, setIncError] = useState("");
-  const [incDate, setIncDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [incDate, setIncDate] = useState(() => localDateKey());
   const [incomeTab, setIncomeTab] = useState("add");
   const [expenseTab, setExpenseTab] = useState("add");
   const [selectedCat, setSelectedCat] = useState(null);
@@ -1544,24 +1546,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const monthPickerAnchorRef = useRef(null);
   const [monthPickerFloating, setMonthPickerFloating] = useState(false);
   const [editingTemplates, setEditingTemplates] = useState(false);
-  const [newTplDesc, setNewTplDesc] = useState("");
-  const [newTplAmount, setNewTplAmount] = useState(0);
   const activeCat = hoverCat ?? pinnedCat;
   const togglePinnedCat = (id) => setPinnedCat(p => (p === id ? null : id));
-  const saveQuickTemplates = (tpls) => {
-    onSaveQuickTemplates && onSaveQuickTemplates(tpls);
-  };
-  // Older saved templates predate the `type` field, so keep treating them as
-  // expense templates. Deriving both lists here also keeps opening either
-  // quick-add modal from referencing an undeclared variable.
-  const expenseTemplates = useMemo(
-    () => quickTemplates.filter(tpl => tpl.type !== "income"),
-    [quickTemplates]
-  );
-  const incomeTemplates = useMemo(
-    () => quickTemplates.filter(tpl => tpl.type === "income"),
-    [quickTemplates]
-  );
+  const editTemplates = typeof onSaveQuickTemplates === "function" ? () => setEditingTemplates(true) : null;
 
   useEffect(() => {
     setHoverCat(null);
@@ -1783,26 +1770,40 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
     expenseMoM != null && { key: "mom", icon: expenseMoM >= 0 ? "arrowUp" : "arrowDown", label: tr("Chi so tháng trước", "Spend vs last month"), value: `${expenseMoM >= 0 ? "+" : ""}${expenseMoM.toFixed(0)}%`, tone: expenseMoM > 0 ? "red" : "green" },
   ].filter(Boolean);
 
-  const handleAddQuickTx = () => {
+  const openExpense = () => {
+    setAddTxType("expense");
+    setAddTxDate(localDateKey());
+    setAddTxError("");
+    setShowAddTx(true);
+  };
+  const openIncome = () => {
+    setIncDate(localDateKey());
+    setIncError("");
+    setShowIncome(true);
+  };
+
+  const handleAddQuickTx = async () => {
+    if (saving) return;
     if (!addTxDesc.trim() || addTxAmount <= 0) {
       setAddTxError(tr("Hãy nhập mô tả và số tiền hợp lệ.", "Please enter a description and a valid amount."));
       return;
     }
     setAddTxError("");
-    if (onAddTransaction) {
-      onAddTransaction({
-        type: addTxType,
-        desc: addTxDesc.trim(),
-        amount: addTxAmount,
-        cat: addTxType === "expense" ? addTxCat : "Thu nhập",
-        date: addTxDate,
-      });
+    const accepted = await submit(onAddTransaction, {
+      type: addTxType,
+      desc: addTxDesc.trim(),
+      amount: addTxAmount,
+      cat: addTxType === "expense" ? addTxCat : "Thu nhập",
+      date: addTxDate,
+    });
+    if (!accepted) {
+      setAddTxError(tr("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again."));
+      return;
     }
     setAddTxDesc("");
     setAddTxAmount(0);
     setAddTxCat(Object.keys(CATEGORIES)[0] || "Ăn uống");
-    setAddTxDate(new Date().toISOString().slice(0, 10));
-    // setShowAddTx(false);
+    setAddTxDate(localDateKey());
   };
 
   const incomeTxns = useMemo(() =>
@@ -1821,54 +1822,61 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
     [transactions]
   );
 
-  const handleAddIncome = () => {
+  const handleAddIncome = async () => {
+    if (saving) return;
     if (!incDesc.trim() || incAmount <= 0) {
       setIncError(tr("Hãy nhập mô tả và số tiền hợp lệ.", "Please enter a description and a valid amount."));
       return;
     }
     setIncError("");
-    if (onAddTransaction) {
-      onAddTransaction({
-        type: "income",
-        desc: incDesc.trim(),
-        amount: incAmount,
-        cat: "Thu nhập",
-        date: incDate,
-      });
+    const accepted = await submit(onAddTransaction, {
+      type: "income",
+      desc: incDesc.trim(),
+      amount: incAmount,
+      cat: "Thu nhập",
+      date: incDate,
+    });
+    if (!accepted) {
+      setIncError(tr("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again."));
+      return;
     }
     setIncDesc("");
     setIncAmount(0);
-    setIncDate(new Date().toISOString().slice(0, 10));
+    setIncDate(localDateKey());
   };
 
-  const handleSaveGoal = (g) => {
-    onSaveGoal(g);
-    setEditingGoal(null);
+  const handleSaveGoal = async (g, original) => {
+    if (await submit(onSaveGoal, g, original)) setEditingGoal(null);
   };
 
   // ── Inline edit of a history transaction (floating panel beside the modal) ──
   const openEditTx = (t) => {
+    if (saving) return;
+    setEditTxError("");
     setEditTx(t);
     setEditDesc(t.desc || "");
     setEditAmount(t.amount || 0);
     setEditCat(t.cat || "");
-    setEditDate(t.date || new Date().toISOString().slice(0, 10));
+    setEditDate(t.date || localDateKey());
   };
   const closeEditTx = () => setEditTx(null);
-  const saveEditTx = () => {
-    if (!editTx || !editDesc.trim() || editAmount <= 0) return;
-    onUpdateTransaction && onUpdateTransaction(editTx.id, {
+  const saveEditTx = async () => {
+    if (saving || !editTx || !editDesc.trim() || editAmount <= 0) return;
+    setEditTxError("");
+    const accepted = await submit(onUpdateTransaction, editTx.id, {
       desc: editDesc.trim(),
       amount: editAmount,
       cat: editTx.type === "expense" ? editCat : "Thu nhập",
       date: editDate,
-    });
-    closeEditTx();
+    }, editTx);
+    if (accepted) closeEditTx();
+    else setEditTxError(tr("Chưa lưu được thay đổi.", "Couldn't save changes."));
   };
-  const deleteEditTx = () => {
-    if (!editTx) return;
-    onDeleteTransaction && onDeleteTransaction(editTx.id);
-    closeEditTx();
+  const deleteEditTx = async () => {
+    if (saving || !editTx) return;
+    setEditTxError("");
+    if (await submit(onDeleteTransaction, editTx.id, editTx)) closeEditTx();
+    else setEditTxError(tr("Chưa xóa được giao dịch.", "Couldn't delete transaction."));
   };
   const editTxPanel = editTx ? (
     <div className="tx-edit-panel" role="dialog" aria-label={tr("Sửa giao dịch", "Edit transaction")}>
@@ -1876,11 +1884,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
         <div className="tx-edit-panel-title">
           {editTx.type === "expense" ? tr("Sửa chi tiêu", "Edit expense") : tr("Sửa thu nhập", "Edit income")}
         </div>
-        <button className="modal-close" onClick={closeEditTx} aria-label={tr("Đóng", "Close")} title={tr("Đóng", "Close")}>
+        <button className="modal-close" disabled={saving} onClick={closeEditTx} aria-label={tr("Đóng", "Close")} title={tr("Đóng", "Close")}>
           <Icons.x size={14} />
         </button>
       </div>
-      <div className="tx-edit-panel-body">
+      <fieldset className="tx-edit-panel-body" disabled={saving} style={{ border: 0, margin: 0, minWidth: 0 }}>
         <div className="field">
           <span className="field-label">{tr("MÔ TẢ", "DESCRIPTION")}</span>
           <input
@@ -1920,12 +1928,14 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           <span className="field-label">{tr("NGÀY", "DATE")}</span>
           <input className="input" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} />
         </div>
-      </div>
+        {!saving && <LedgerDraftWarning original={editTx} current={allTransactions.find(tx => tx.id === editTx.id)} />}
+        {editTxError && <div className="modal-error" role="alert">{editTxError}</div>}
+      </fieldset>
       <div className="tx-edit-panel-foot">
-        <button className="btn btn-secondary tx-edit-delete" onClick={deleteEditTx}>
+        <button className="btn btn-secondary tx-edit-delete" disabled={saving} onClick={deleteEditTx}>
           <Icons.trash size={14} /> {tr("Xóa", "Delete")}
         </button>
-        <button className="btn" onClick={saveEditTx} disabled={!editDesc.trim() || editAmount <= 0}>
+        <button className="btn" onClick={saveEditTx} disabled={saving || !editDesc.trim() || editAmount <= 0}>
           {tr("Lưu thay đổi", "Save changes")}
         </button>
       </div>
@@ -1966,9 +1976,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
             <div className={"hero-balance-value num" + (fmt(Number(closingBalance) || 0).length >= 15 ? " is-compact" : "")}>{fmt(closingBalanceAnim)}</div>
             <button
               className="hero-note-btn"
-              onClick={() => { setNoteText(notes); setNoteOpen(true); }}
-              title={tr("Ghi chú tháng", "Month note")}
-              aria-label={tr("Ghi chú tháng", "Month note")}
+              onClick={() => setNoteOpen(true)}
+              title={tr("Ghi chú tài chính", "Financial notes")}
+              aria-label={tr("Ghi chú tài chính", "Financial notes")}
             >
               <Icons.pencil size={18} />
             </button>
@@ -1980,8 +1990,13 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
             </div>
             <div className="hero-chip" role="button" tabIndex={0} style={{ cursor: "pointer" }}
-                 onClick={() => { setIncDate(new Date().toISOString().slice(0, 10)); setIncError(""); setShowIncome(true); }}
-                 onKeyDown={e => (e.key === "Enter" || e.key === " ") && (setIncDate(new Date().toISOString().slice(0, 10)), setIncError(""), setShowIncome(true))}>
+                 onClick={openIncome}
+                 onKeyDown={e => {
+                   if (e.key === "Enter" || e.key === " ") {
+                     e.preventDefault();
+                     openIncome();
+                   }
+                 }}>
               <span className="hero-chip-label">
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--c-green)", display: "inline-block", marginRight: 4 }} /> {tr("Thu tháng này", "Income")}
                 <Icons.chevRight size={11} style={{ marginLeft: 3, opacity: 0.55 }} />
@@ -1992,8 +2007,13 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
               </span>
             </div>
             <div className="hero-chip" role="button" tabIndex={0} style={{ cursor: "pointer" }}
-                 onClick={() => { setAddTxType("expense"); setAddTxDate(new Date().toISOString().slice(0, 10)); setAddTxError(""); setShowAddTx(true); }}
-                 onKeyDown={e => (e.key === "Enter" || e.key === " ") && (setAddTxType("expense"), setAddTxError(""), setShowAddTx(true))}>
+                 onClick={openExpense}
+                 onKeyDown={e => {
+                   if (e.key === "Enter" || e.key === " ") {
+                     e.preventDefault();
+                     openExpense();
+                   }
+                 }}>
               <span className="hero-chip-label">
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--c-red)", display: "inline-block", marginRight: 4 }} /> {tr("Chi tháng này", "Spending")}
                 <Icons.chevRight size={11} style={{ marginLeft: 3, opacity: 0.55 }} />
@@ -2088,33 +2108,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           )}
         </div>
         {noteOpen && (
-          <Modal
-            title={tr("Ghi chú tháng này", "This month's note")}
+          <NoteDialog
+            notes={notes} noteSync={noteSync} notesStatus={notesStatus}
+            notesReadOnly={notesReadOnly} onSaveNotes={onSaveNotes}
             onClose={() => setNoteOpen(false)}
-            width={460}
-            footer={
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                <button className="btn btn-secondary" onClick={() => setNoteOpen(false)}>{tr("Hủy", "Cancel")}</button>
-                <button className="btn" onClick={() => {
-                  if (onSaveNotes) onSaveNotes(noteText);
-                  setNoteOpen(false);
-                }}>{tr("Lưu", "Save")}</button>
-              </div>
-            }
-          >
-            <textarea
-              style={{
-                width: "100%", minHeight: 140, resize: "vertical",
-                background: "var(--surface-2)", border: "0.5px solid var(--border)",
-                borderRadius: "var(--r-md)", padding: "10px 12px",
-                fontSize: 14, color: "var(--text)", outline: "none",
-                fontFamily: "inherit", lineHeight: 1.6, boxSizing: "border-box",
-              }}
-              placeholder={tr("Ghi chú nhanh về tháng này…", "Quick note about this month…")}
-              value={noteText}
-              onChange={e => setNoteText(e.target.value)}
-            />
-          </Modal>
+          />
         )}
         {debtModalOpen && (
           <Modal
@@ -2147,14 +2145,23 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
             </div>
           </Modal>
         )}
-        {showAddTx && (
+        {editingTemplates && (
+          <QuickTemplateModal
+            categories={categories}
+            templates={quickTemplates}
+            onSave={onSaveQuickTemplates}
+            onClose={() => setEditingTemplates(false)}
+            typeFilter={showIncome ? "income" : "expense"}
+          />
+        )}
+        {showAddTx && !editingTemplates && (
           <Modal
             title={tr("Thêm giao dịch", "Add transaction")}
-            onClose={() => { setShowAddTx(false); setEditingTemplates(false); setExpenseTab("add"); setEditTx(null); setAddTxError(""); }}
+            onClose={() => { if (saving) return; setShowAddTx(false); setExpenseTab("add"); setEditTx(null); setAddTxError(""); }}
             width={440}
             sidePanel={editTxPanel}
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <fieldset disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
               {/* Tab toggle */}
               <div style={{
                 display: "flex", background: "var(--surface-2)", borderRadius: 10,
@@ -2194,82 +2201,17 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
               {expenseTab === "add" ? (
                 <>
-                  {/* MẪU NHANH */}
-                  <div className="mobile-hide-templates">
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                      <span className="field-label">{tr("MẪU NHANH", "QUICK TEMPLATES")}</span>
-                      <button
-                        className="btn btn-secondary"
-                        style={{ height: 26, padding: "0 10px", fontSize: 12, gap: 4, minWidth: 0 }}
-                        onClick={() => { setEditingTemplates(e => !e); setNewTplDesc(""); setNewTplAmount(0); }}
-                      >
-                        <Icons.pencil size={11} /> {editingTemplates ? tr("Xong", "Done") : tr("Sửa", "Edit")}
-                      </button>
-                    </div>
-                    {editingTemplates ? (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {expenseTemplates.map((tpl, i) => (
-                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-md)" }}>
-                            <span style={{ flex: 1, fontSize: 13, color: "var(--text)" }}>
-                              {tpl.desc} · <span className="num">{fmtShort(tpl.amount)}</span>
-                            </span>
-                            <button className="goal-action-btn danger" title={tr("Xóa", "Delete")} onClick={() => saveQuickTemplates(quickTemplates.filter(t => t !== tpl))}>
-                              <Icons.trash size={12} />
-                            </button>
-                          </div>
-                        ))}
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <input
-                            className="input"
-                            type="text"
-                            placeholder={tr("Tên mẫu…", "Template name…")}
-                            value={newTplDesc}
-                            onChange={e => setNewTplDesc(e.target.value)}
-                            style={{ flex: 2 }}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" && newTplDesc.trim() && newTplAmount > 0) {
-                                saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "expense", desc: newTplDesc.trim(), amount: newTplAmount, cat: addTxCat }]);
-                                setNewTplDesc(""); setNewTplAmount(0);
-                              }
-                            }}
-                          />
-                          <div style={{ flex: 1 }}>
-                            <MoneyInput value={newTplAmount} onChange={setNewTplAmount} />
-                          </div>
-                          <button
-                            className="btn"
-                            style={{ height: 38, padding: "0 12px", flexShrink: 0 }}
-                            disabled={!newTplDesc.trim() || newTplAmount <= 0}
-                            onClick={() => {
-                              if (!newTplDesc.trim() || newTplAmount <= 0) return;
-                              saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "expense", desc: newTplDesc.trim(), amount: newTplAmount, cat: addTxCat }]);
-                              setNewTplDesc(""); setNewTplAmount(0);
-                            }}
-                          >
-                            <Icons.plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {expenseTemplates.length === 0 ? (
-                          <span style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>
-                        ) : expenseTemplates.map((tpl, i) => (
-                          <button
-                            key={i}
-                            onClick={() => { setAddTxDesc(tpl.desc); setAddTxAmount(tpl.amount); if (tpl.cat && CATEGORIES[tpl.cat]) setAddTxCat(tpl.cat); }}
-                            style={{
-                              padding: "6px 12px", borderRadius: 99, fontSize: 13,
-                              background: "var(--surface-2)", color: "var(--text)",
-                              border: "0.5px solid var(--border)", cursor: "pointer", whiteSpace: "nowrap",
-                            }}
-                          >
-                            {tpl.desc} <span className="num" style={{ color: "var(--text-2)" }}>{fmtShort(tpl.amount)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <QuickTemplatePicker
+                    templates={quickTemplates}
+                    type="expense"
+                    onEdit={editTemplates}
+                    onApply={tpl => {
+                      setAddTxError("");
+                      setAddTxDesc(tpl.desc);
+                      setAddTxAmount(tpl.amount);
+                      setAddTxCat(tpl.cat);
+                    }}
+                  />
 
                   {/* MÔ TẢ */}
                   <div className="field">
@@ -2329,10 +2271,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {addTxError && <div className="modal-error" style={{ margin: 0 }}>{addTxError}</div>}
                   <button
                     className="btn"
+                    disabled={saving}
                     onClick={handleAddQuickTx}
                     style={{ height: 50, fontSize: 16, fontWeight: 700, opacity: (!addTxDesc.trim() || addTxAmount <= 0) ? 0.5 : 1 }}
                   >
-                    <Icons.plus size={16} /> {tr("Thêm giao dịch", "Add transaction")}
+                    <Icons.plus size={16} /> {saving ? tr("Đang lưu…", "Saving…") : tr("Thêm giao dịch", "Add transaction")}
                   </button>
                 </>
               ) : (
@@ -2341,9 +2284,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {expenseTxns.length === 0 ? (
                     <Empty icon="inbox" title={tr("Chưa có chi tiêu", "No expenses yet")} text={tr("Thêm giao dịch đầu tiên của tháng", "Add your first transaction this month")} />
                   ) : (() => {
-                    const todayStr = new Date().toISOString().slice(0, 10);
-                    const yest = new Date(); yest.setDate(yest.getDate() - 1);
-                    const yestStr = yest.toISOString().slice(0, 10);
+                    const todayStr = localDateKey(today);
+                    const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+                    const yestStr = localDateKey(yest);
                     const dayLabel = (d) => {
                       if (d === todayStr) return tr("HÔM NAY", "TODAY");
                       if (d === yestStr) return tr("HÔM QUA", "YESTERDAY");
@@ -2391,17 +2334,17 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   })()}
                 </div>
               )}
-            </div>
+            </fieldset>
           </Modal>
         )}
-        {showIncome && (
+        {showIncome && !editingTemplates && (
           <Modal
             title={tr("Thêm giao dịch", "Add transaction")}
-            onClose={() => { setShowIncome(false); setIncomeTab("add"); setEditingTemplates(false); setEditTx(null); setIncError(""); }}
+            onClose={() => { if (saving) return; setShowIncome(false); setIncomeTab("add"); setEditTx(null); setIncError(""); }}
             width={440}
             sidePanel={editTxPanel}
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <fieldset disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
               {/* Tab toggle */}
               <div style={{
                 display: "flex", background: "var(--surface-2)", borderRadius: 10,
@@ -2441,82 +2384,16 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
               {incomeTab === "add" ? (
                 <>
-                  {/* MẪU NHANH */}
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                      <span className="field-label">{tr("MẪU NHANH", "QUICK TEMPLATES")}</span>
-                      <button
-                        className="btn btn-secondary"
-                        style={{ height: 26, padding: "0 10px", fontSize: 12, gap: 4, minWidth: 0 }}
-                        onClick={() => { setEditingTemplates(e => !e); setNewTplDesc(""); setNewTplAmount(0); }}
-                      >
-                        <Icons.pencil size={11} /> {editingTemplates ? tr("Xong", "Done") : tr("Sửa", "Edit")}
-                      </button>
-                    </div>
-                    {editingTemplates ? (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {incomeTemplates.map((tpl, i) => (
-                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-md)" }}>
-                            <span style={{ flex: 1, fontSize: 13, color: "var(--text)" }}>
-                              {tpl.desc} · <span className="num">{fmtShort(tpl.amount)}</span>
-                            </span>
-                            <button className="goal-action-btn danger" title={tr("Xóa", "Delete")} onClick={() => saveQuickTemplates(quickTemplates.filter(t => t !== tpl))}>
-                              <Icons.trash size={12} />
-                            </button>
-                          </div>
-                        ))}
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <input
-                            className="input"
-                            type="text"
-                            placeholder={tr("Tên mẫu…", "Template name…")}
-                            value={newTplDesc}
-                            onChange={e => setNewTplDesc(e.target.value)}
-                            style={{ flex: 2 }}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" && newTplDesc.trim() && newTplAmount > 0) {
-                                saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "income", desc: newTplDesc.trim(), amount: newTplAmount }]);
-                                setNewTplDesc(""); setNewTplAmount(0);
-                              }
-                            }}
-                          />
-                          <div style={{ flex: 1 }}>
-                            <MoneyInput value={newTplAmount} onChange={setNewTplAmount} />
-                          </div>
-                          <button
-                            className="btn"
-                            style={{ height: 38, padding: "0 12px", flexShrink: 0 }}
-                            disabled={!newTplDesc.trim() || newTplAmount <= 0}
-                            onClick={() => {
-                              if (!newTplDesc.trim() || newTplAmount <= 0) return;
-                              saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "income", desc: newTplDesc.trim(), amount: newTplAmount }]);
-                              setNewTplDesc(""); setNewTplAmount(0);
-                            }}
-                          >
-                            <Icons.plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {incomeTemplates.length === 0 ? (
-                          <span style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>
-                        ) : incomeTemplates.map((tpl, i) => (
-                          <button
-                            key={i}
-                            onClick={() => { setIncDesc(tpl.desc); setIncAmount(tpl.amount); }}
-                            style={{
-                              padding: "6px 12px", borderRadius: 99, fontSize: 13,
-                              background: "var(--surface-2)", color: "var(--text)",
-                              border: "0.5px solid var(--border)", cursor: "pointer", whiteSpace: "nowrap",
-                            }}
-                          >
-                            {tpl.desc} <span className="num" style={{ color: "var(--text-2)" }}>{fmtShort(tpl.amount)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <QuickTemplatePicker
+                    templates={quickTemplates}
+                    type="income"
+                    onEdit={editTemplates}
+                    onApply={tpl => {
+                      setIncError("");
+                      setIncDesc(tpl.desc);
+                      setIncAmount(tpl.amount);
+                    }}
+                  />
 
                   {/* MÔ TẢ */}
                   <div className="field">
@@ -2553,10 +2430,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {incError && <div className="modal-error" style={{ margin: 0 }}>{incError}</div>}
                   <button
                     className="btn"
+                    disabled={saving}
                     onClick={handleAddIncome}
                     style={{ height: 50, fontSize: 16, fontWeight: 700, opacity: (!incDesc.trim() || incAmount <= 0) ? 0.5 : 1 }}
                   >
-                    <Icons.plus size={16} /> {tr("Thêm giao dịch", "Add transaction")}
+                    <Icons.plus size={16} /> {saving ? tr("Đang lưu…", "Saving…") : tr("Thêm giao dịch", "Add transaction")}
                   </button>
                 </>
               ) : (
@@ -2565,9 +2443,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {incomeTxns.length === 0 ? (
                     <Empty icon="inbox" title={tr("Chưa có thu nhập", "No income yet")} text={tr("Thêm khoản thu đầu tiên của tháng", "Add your first income this month")} />
                   ) : (() => {
-                    const todayStr = new Date().toISOString().slice(0, 10);
-                    const yest = new Date(); yest.setDate(yest.getDate() - 1);
-                    const yestStr = yest.toISOString().slice(0, 10);
+                    const todayStr = localDateKey(today);
+                    const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+                    const yestStr = localDateKey(yest);
                     const dayLabel = (d) => {
                       if (d === todayStr) return tr("HÔM NAY", "TODAY");
                       if (d === yestStr) return tr("HÔM QUA", "YESTERDAY");
@@ -2614,7 +2492,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   })()}
                 </div>
               )}
-            </div>
+            </fieldset>
           </Modal>
         )}
         {selectedCat && (() => {
@@ -2681,11 +2559,12 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
         }).sort((a, b) => b.pct - a.pct);
         const budgetedCats = new Set(budgets.map(b => b.cat));
         const availableCats = Object.values(CATEGORIES).filter(c => !budgetedCats.has(c.name) && c.name !== "Trả nợ");
+        const staleBudget = addingBudget && newBudgetCat && !availableCats.some(c => c.name === newBudgetCat);
         return (
           <Modal
             title={tr("Ngân sách", "Budget")}
             subtitle={monthLabel}
-            onClose={() => { setBudgetModalOpen(false); setAddingBudget(false); setNewBudgetCap(0); }}
+            onClose={() => { if (saving) return; setBudgetModalOpen(false); setAddingBudget(false); setNewBudgetCap(0); }}
             width={480}
             headerExtra={
               <button
@@ -2694,8 +2573,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                 onClick={() => {
                   setAddingBudget(a => !a);
                   setNewBudgetCap(0);
-                  if (availableCats.length > 0) setNewBudgetCat(availableCats[0].name);
+                  setNewBudgetCat(availableCats[0]?.name || "");
                 }}
+                disabled={saving}
                 title={tr("Thêm ngân sách", "Add budget")}
               >
                 <Icons.plus size={13} /> {tr("Thêm", "Add")}
@@ -2704,9 +2584,10 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               {addingBudget && (
-                <div style={{ padding: "14px 16px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-lg)", display: "flex", flexDirection: "column", gap: 12 }}>
+                <fieldset disabled={saving} style={{ minWidth: 0, margin: 0, padding: "14px 16px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-lg)", display: "flex", flexDirection: "column", gap: 12 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{tr("Thêm ngân sách mới", "Add new budget")}</div>
-                  {availableCats.length === 0 ? (
+                  {staleBudget && !saving && <LedgerDraftWarning original={newBudgetCat} current={null} />}
+                  {availableCats.length === 0 && !staleBudget ? (
                     <div style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Tất cả danh mục đã có ngân sách.", "All categories already have a budget.")}</div>
                   ) : (
                     <>
@@ -2714,6 +2595,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                         <div className="field" style={{ flex: 1 }}>
                           <span className="field-label">{tr("Danh mục", "Category")}</span>
                           <select className="input" value={newBudgetCat} onChange={e => setNewBudgetCat(e.target.value)} style={{ cursor: "pointer" }}>
+                            {staleBudget && <option disabled value={newBudgetCat}>{newBudgetCat}</option>}
                             {availableCats.map(c => (
                               <option key={c.name} value={c.name}>{c.emoji} {c.name}</option>
                             ))}
@@ -2726,10 +2608,10 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                       </div>
                       <div style={{ display: "flex", gap: 8 }}>
                         <button className="btn" style={{ flex: 1, height: 38 }}
-                          disabled={!newBudgetCat || newBudgetCap <= 0}
-                          onClick={() => {
-                            if (!newBudgetCat || newBudgetCap <= 0) return;
-                            onSaveBudget && onSaveBudget(newBudgetCat, newBudgetCap);
+                          disabled={saving || staleBudget || !newBudgetCat || newBudgetCap <= 0}
+                          onClick={async () => {
+                            if (saving || staleBudget || !newBudgetCat || newBudgetCap <= 0) return;
+                            if (!await submit(onSaveBudget, newBudgetCat, newBudgetCap, null)) return;
                             setAddingBudget(false);
                             setNewBudgetCap(0);
                           }}>
@@ -2741,7 +2623,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                       </div>
                     </>
                   )}
-                </div>
+                </fieldset>
               )}
               {allBudgetRows.length === 0 ? (
                 <Empty icon="inbox" title={tr("Chưa có ngân sách", "No budgets")} text={tr("Nhấn + Thêm để đặt hạn mức chi tiêu", "Tap + Add to set spending limits")} />
@@ -2902,29 +2784,64 @@ const TX_WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 const TX_WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const TX_AMOUNT_STEPS = [5000, 10000, 30000, 50000, 100000];
 
-const txLocalIso = (d) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
 function txDayLabel(iso, t) {
   const tr = t || ((vi) => vi);
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
-  if (iso === txLocalIso(today)) return tr("Hôm nay", "Today");
-  if (iso === txLocalIso(yesterday)) return tr("Hôm qua", "Yesterday");
+  if (iso === localDateKey(today)) return tr("Hôm nay", "Today");
+  if (iso === localDateKey(yesterday)) return tr("Hôm qua", "Yesterday");
   const d = new Date(iso + "T00:00:00");
   const weekdays = tr.lang === "en" ? TX_WEEKDAYS_EN : TX_WEEKDAYS;
   return `${weekdays[d.getDay()]}, ${fmtDate(iso)}`;
 }
 
-// ====== CategoryManagerModal — add / rename / recolor / delete categories ======
-function CategoryManagerModal({ usageCounts, onSave, onClose }) {
+// Keep the draft until the ledger acknowledges the write. A ref also locks
+// repeated Enter/click events before React has rendered the disabled form.
+function useLedgerForm() {
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const submit = async (write, ...args) => {
+    if (busy.current || typeof write !== "function") return false;
+    busy.current = true;
+    setSaving(true);
+    try {
+      return (await write(...args)) === true;
+    } catch {
+      return false;
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+  return { saving, submit };
+}
+
+// A listener update does not replace the user's draft. Show this in the
+// editor as well as the page warning, since a modal can hide the latter.
+function LedgerDraftWarning({ original, current }) {
   const t = useT();
-  const [rows, setRows] = useState(() =>
+  if (JSON.stringify(original) === JSON.stringify(current)) return null;
+  return (
+    <div role="alert" className="modal-error">
+      {t("Dữ liệu đã thay đổi. Bản sửa vẫn ở đây. Hãy sao chép phần cần giữ, rồi hủy và mở lại để xem bản mới.",
+         "Data changed. Your draft is still here. Copy what you need, then cancel and reopen to review the latest version.")}
+    </div>
+  );
+}
+
+// ====== CategoryManagerModal — add / rename / recolor / delete categories ======
+function CategoryManagerModal({ categories, quickTemplates, usageCounts, onSave, onClose }) {
+  const t = useT();
+  const [original] = useState(categories);
+  const [originalTemplates] = useState(quickTemplates);
+  const [initialRows] = useState(() =>
     Object.values(CATEGORIES).map(c => ({ key: c.name, name: c.name, emoji: c.emoji, color: c.color }))
   );
+  const [rows, setRows] = useState(initialRows);
   const [paletteIdx, setPaletteIdx] = useState(null);
   const [error, setError] = useState("");
+  const { saving, submit } = useLedgerForm();
   const pendingFocusIdx = useRef(null);
   const lockedSet = new Set(SYSTEM_CATEGORIES);
 
@@ -2958,42 +2875,43 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
   };
 
   const keptKeys = new Set(rows.filter(r => r.key).map(r => r.key));
-  const removedInUse = Object.keys(CATEGORIES)
-    .filter(name => !keptKeys.has(name) && (usageCounts[name] || 0) > 0);
+  const removed = initialRows.map(r => r.key).filter(name => !keptKeys.has(name));
+  const removedInUse = removed.filter(name => (usageCounts[name] || 0) > 0);
   const movedCount = removedInUse.reduce((s, name) => s + usageCounts[name], 0);
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const cleaned = rows.map(r => ({ ...r, name: r.name.trim() }));
     if (cleaned.some(r => !r.name)) { setError(t("Tên danh mục không được để trống", "Category name can't be empty")); return; }
     const names = cleaned.map(r => r.name);
     if (new Set(names).size !== names.length) { setError(t("Tên danh mục bị trùng nhau", "Category names must be unique")); return; }
     if (names.includes("Thu nhập")) { setError(t("“Thu nhập” là tên dành riêng, không dùng cho danh mục chi", "“Thu nhập” (Income) is reserved and can't be used for an expense category")); return; }
-    const renames = {};
+    const renames = Object.create(null);
     cleaned.forEach(r => { if (r.key && r.key !== r.name) renames[r.key] = r.name; });
-    const removed = Object.keys(CATEGORIES).filter(name => !keptKeys.has(name));
-    onSave(cleaned.map(({ name, emoji, color }) => ({ name, emoji: emoji || "📦", color })), renames, removed);
-    onClose();
+    const list = cleaned.map(({ name, emoji, color }) => ({ name, emoji: emoji || "📦", color }));
+    if (await submit(onSave, list, renames, removed, original, originalTemplates)) onClose();
+    else setError(t("Chưa lưu được danh mục. Hãy thử lại.", "Couldn't save categories. Try again."));
   };
 
   return (
     <Modal
       title={t("Sửa danh mục", "Edit categories")}
       subtitle={t("Đổi tên, biểu tượng, màu hoặc thêm danh mục mới", "Rename, change icon/color, or add a new category")}
-      onClose={onClose}
+      onClose={() => !saving && onClose()}
       headerExtra={
-        <button className="quick-template-tool" onClick={addRow}>
+        <button className="quick-template-tool" disabled={saving} onClick={addRow}>
           <Icons.plus size={13} /> {t("Thêm", "Add")}
         </button>
       }
       footer={
         <>
           {error && <div className="modal-error">{error}</div>}
-          <button className="btn btn-secondary modal-btn" onClick={onClose}>{t("Hủy", "Cancel")}</button>
-          <button className="btn modal-btn" onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
+          <button className="btn btn-secondary modal-btn" disabled={saving} onClick={onClose}>{t("Hủy", "Cancel")}</button>
+          <button className="btn modal-btn" disabled={saving} onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
         </>
       }
     >
-      <div className="cat-editor">
+      {!saving && <LedgerDraftWarning original={original} current={categories} />}
+      <fieldset disabled={saving} className="cat-editor" style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
         {rows.map((r, idx) => {
           const locked = r.key && lockedSet.has(r.key);
           const usage = r.key ? usageCounts[r.key] || 0 : 0;
@@ -3049,7 +2967,7 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
             </React.Fragment>
           );
         })}
-      </div>
+      </fieldset>
       {removedInUse.length > 0 && (
         <div className="cat-editor-warning">
           <Icons.alertTri size={13} />
@@ -3062,13 +2980,72 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
   );
 }
 
-// ====== QuickTemplateModal — edit quick-entry templates in a dialog ======
-function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter = null }) {
+// Older templates use desc only and omit type. Keep their IDs stable across edits.
+function quickTemplateRows(templates) {
+  if (!Array.isArray(templates)) return [];
+  return templates.filter(tpl => tpl && typeof tpl === "object").map((tpl, index) => {
+    const type = tpl.type === "income" ? "income" : "expense";
+    const label = String(tpl.label || tpl.desc || "").trim();
+    const amount = Number(tpl.amount);
+    return {
+      ...tpl,
+      id: tpl.id ?? `legacy-${type}-${index}`,
+      type,
+      label,
+      desc: String(tpl.desc || label).trim() || label,
+      amount: Number.isSafeInteger(amount) && amount > 0 ? amount : 0,
+      cat: type === "income" ? "Thu nhập" : (Object.prototype.hasOwnProperty.call(CATEGORIES, tpl.cat) ? tpl.cat : "Khác"),
+    };
+  });
+}
+
+// A filtered editor must not overwrite the other tab. In particular, an old
+// untyped expense must be replaced, not appended again on every save.
+function mergeTemplateRows(templates, rows, typeFilter) {
+  const other = typeFilter && Array.isArray(templates)
+    ? templates.filter(tpl => (tpl?.type === "income" ? "income" : "expense") !== typeFilter)
+    : [];
+  return [...other, ...quickTemplateRows(rows)];
+}
+
+function QuickTemplatePicker({ templates, type, onApply, onEdit }) {
   const t = useT();
-  const [rows, setRows] = useState(() => templates
-    .filter(tpl => !typeFilter || tpl.type === typeFilter)
-    .map(tpl => ({ ...tpl }))
+  const rows = quickTemplateRows(templates).filter(tpl => tpl.type === type);
+  return (
+    <div className="quick-templates">
+      <div className="quick-template-head">
+        <div className="quick-template-label">{t("Mẫu nhanh", "Quick templates")}</div>
+        {onEdit ? (
+          <div className="quick-template-tools">
+            <button className="quick-template-tool" onClick={onEdit}>
+              <Icons.pencil size={13} /> {t("Sửa", "Edit")}
+            </button>
+          </div>
+        ) : <span role="status">{t("Chỉ xem", "Read only")}</span>}
+      </div>
+      {rows.length ? (
+        <div className="quick-template-list">
+          {rows.map(tpl => (
+            <button key={tpl.id} className={"quick-template-btn " + tpl.type} onClick={() => onApply(tpl)}>
+              <span style={{ overflowWrap: "anywhere" }}>{tpl.label || t("Mẫu mới", "New template")}</span>
+              <span className="num">{fmtShort(tpl.amount)}</span>
+            </button>
+          ))}
+        </div>
+      ) : onEdit && <span style={{ color: "var(--text-3)", fontSize: 13 }}>{t("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>}
+    </div>
   );
+}
+
+function QuickTemplateModal({ templates, categories, onSave, onClose, typeFilter = null }) {
+  const t = useT();
+  const [original] = useState(templates);
+  const [originalCategories] = useState(categories);
+  const [rows, setRows] = useState(() => quickTemplateRows(original)
+    .filter(tpl => !typeFilter || tpl.type === typeFilter)
+  );
+  const [error, setError] = useState("");
+  const { saving, submit } = useLedgerForm();
   const pendingFocusId = useRef(null);
 
   useEffect(() => {
@@ -3087,6 +3064,7 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
   }, [rows.length]);
 
   const updateRow = (id, patch) => {
+    setError("");
     setRows(rs => rs.map(r => {
       if (r.id !== id) return r;
       const next = { ...r, ...patch };
@@ -3097,7 +3075,8 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
     }));
   };
   const addRow = () => {
-    const id = `tpl-${Date.now()}`;
+    setError("");
+    const id = `tpl-${newLedgerId()}`;
     pendingFocusId.current = id;
     const type = typeFilter || "expense";
     setRows(rs => [...rs, {
@@ -3109,38 +3088,50 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
       cat: type === "income" ? "Thu nhập" : (Object.keys(CATEGORIES)[0] || "Khác"),
     }]);
   };
-  const removeRow = (id) => setRows(rs => rs.filter(r => r.id !== id));
+  const removeRow = (id) => {
+    setError("");
+    setRows(rs => rs.filter(r => r.id !== id));
+  };
 
-  const handleSave = () => {
-    const normalizedRows = rows.map((tpl, i) => normalize(tpl, i));
-    onSave(typeFilter
-      ? [...templates.filter(tpl => tpl.type !== typeFilter), ...normalizedRows]
-      : normalizedRows
-    );
-    onClose();
+  const handleSave = async () => {
+    if (saving || typeof onSave !== "function") return;
+    if (rows.some(r => !r.label.trim() || !Number.isSafeInteger(r.amount) || r.amount <= 0)) {
+      setError(t("Nhập tên và số tiền hợp lệ cho từng mẫu.", "Enter a name and a valid amount for each template."));
+      return;
+    }
+    setError("");
+    if (await submit(onSave, mergeTemplateRows(original, rows, typeFilter), original, originalCategories)) {
+      onClose();
+      return;
+    }
+    setError(t("Chưa lưu được mẫu. Hãy thử lại.", "Couldn't save templates. Try again."));
   };
 
   return (
     <Modal
       title={t("Sửa mẫu nhanh", "Edit quick templates")}
       subtitle={t("Mẫu giúp điền sẵn form chỉ với một chạm", "Templates prefill the form with a single tap")}
-      onClose={onClose}
+      onClose={() => !saving && onClose()}
       headerExtra={
-        <button className="quick-template-tool" onClick={addRow}>
+        <button className="quick-template-tool" onClick={addRow} disabled={saving}>
           <Icons.plus size={13} /> {t("Thêm", "Add")}
         </button>
       }
       footer={
         <>
-          <button className="btn btn-secondary modal-btn" onClick={onClose}>{t("Hủy", "Cancel")}</button>
-          <button className="btn modal-btn" onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
+          <button className="btn btn-secondary modal-btn" disabled={saving} onClick={onClose}>{t("Hủy", "Cancel")}</button>
+          <button className="btn modal-btn" disabled={saving || typeof onSave !== "function"} onClick={handleSave}>
+            <Icons.check size={14} /> {saving ? t("Đang lưu…", "Saving…") : t("Lưu", "Save")}
+          </button>
         </>
       }
     >
+      {!saving && <LedgerDraftWarning original={[original, originalCategories]} current={[templates, categories]} />}
+      {error && <div className="modal-error" role="alert">{error}</div>}
       {rows.length === 0 ? (
         <Empty icon="inbox" title={t("Chưa có mẫu nào", "No templates yet")} text={t("Bấm Thêm để tạo mẫu đầu tiên", "Tap Add to create your first one")} />
       ) : (
-        <div className="quick-template-editor">
+        <fieldset className="quick-template-editor" disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
           {rows.map(tpl => (
             <div
               className={"quick-template-edit-row " + tpl.type}
@@ -3182,7 +3173,7 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
               </button>
             </div>
           ))}
-        </div>
+        </fieldset>
       )}
     </Modal>
   );
@@ -3254,13 +3245,13 @@ function SortDropdown({ value, onChange }) {
   );
 }
 
-function Transactions({ transactions, allTransactions = [], quickTemplates = [], onSaveQuickTemplates, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveCategories, monthLabel, onMonthChange }) {
+function Transactions({ transactions, allTransactions = [], categories = [], quickTemplates = [], onSaveQuickTemplates, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveCategories, monthLabel, onMonthChange }) {
   const t = useT();
   const isPhoneViewport = typeof window !== "undefined" && window.matchMedia("(max-width: 520px)").matches;
   const [mode, setMode] = useState("expense");
   const [desc, setDesc] = useState("");
   const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => localDateKey());
   const [cat, setCat] = useState("Ăn uống");
   const [search, setSearch] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -3268,6 +3259,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sortMode, setSortMode] = useState("date-desc");
   const [justAdded, setJustAdded] = useState(false);
+  const { saving, submit } = useLedgerForm();
   const [btnSuccess, setBtnSuccess] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [shakeField, setShakeField] = useState(null);
@@ -3363,24 +3355,9 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
 
   // Keep form/filter selections valid after categories are renamed or deleted
   useEffect(() => {
-    if (!CATEGORIES[cat]) setCat(Object.keys(CATEGORIES)[0] || "Khác");
+    if (!editingTx && !CATEGORIES[cat]) setCat(Object.keys(CATEGORIES)[0] || "Khác");
     if (categoryFilter !== "all" && !CATEGORIES[categoryFilter]) setCategoryFilter("all");
   });
-
-  const normalizeQuickTemplate = (tpl, idx = 0, options = {}) => {
-    const { allowEmptyLabel = false } = options;
-    const type = tpl.type === "income" ? "income" : "expense";
-    const rawLabel = String(tpl.label ?? tpl.desc ?? "");
-    const label = allowEmptyLabel ? rawLabel : (rawLabel.trim() || "Mẫu mới");
-    return {
-      id: tpl.id || `${Date.now()}-${idx}`,
-      label,
-      type,
-      desc: String(tpl.desc || label).trim() || label,
-      amount: Number(tpl.amount) || 0,
-      cat: type === "income" ? incomeCat : (tpl.cat || firstExpenseCat),
-    };
-  };
 
   useEffect(() => {
     if (mode === "income" && categoryFilter !== "all") {
@@ -3391,34 +3368,38 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
   const clearDraft = () => {
     setDesc("");
     setAmount(0);
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(localDateKey());
     setEditingTx(null);
     setFieldErrors({});
     setShakeField(null);
   };
 
   const applyTemplate = (tpl) => {
+    setFieldErrors({});
+    setShakeField(null);
     setEditingTx(null);
     setMode(tpl.type);
     setDesc(tpl.desc || tpl.label || "");
     setAmount(Number(tpl.amount) || 0);
     if (tpl.type === "expense") setCat(tpl.cat || firstExpenseCat);
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(localDateKey());
   };
 
   const startEdit = (tx) => {
+    setFieldErrors({});
     setEditingTx(tx);
     setMode(tx.type || "expense");
     setDesc(tx.desc || "");
     setAmount(tx.amount || 0);
     setCat(tx.type === "expense" ? (tx.cat || firstExpenseCat) : firstExpenseCat);
-    setDate(tx.date || new Date().toISOString().slice(0, 10));
+    setDate(tx.date || localDateKey());
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
 
   const cancelEdit = () => clearDraft();
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (saving) return;
     const errors = {};
     if (!desc.trim()) errors.desc = t("Hãy nhập mô tả.", "Please enter a description.");
     if (amount <= 0) errors.amount = t("Hãy nhập số tiền hợp lệ.", "Please enter a valid amount.");
@@ -3431,24 +3412,25 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
     }
     setFieldErrors({});
     setShakeField(null);
-    if (editingTx) {
-      onUpdateTransaction && onUpdateTransaction(editingTx.id, {
-        type: mode,
-        desc: desc.trim(),
-        amount,
-        cat: mode === "expense" ? cat : incomeCat,
-        date,
-      });
-      clearDraft();
-      return;
-    }
-    onAddTransaction({
+    setBtnSuccess(false);
+    const draft = {
       type: mode,
       desc: desc.trim(),
       amount,
       cat: mode === "expense" ? cat : incomeCat,
       date,
-    });
+    };
+    const accepted = editingTx
+      ? await submit(onUpdateTransaction, editingTx.id, draft, editingTx)
+      : await submit(onAddTransaction, draft);
+    if (!accepted) {
+      setFieldErrors({ save: t("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again.") });
+      return;
+    }
+    if (editingTx) {
+      clearDraft();
+      return;
+    }
     setDesc("");
     setAmount(0);
     setJustAdded(true);
@@ -3476,7 +3458,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
             <div className="card-header" style={{ marginBottom: 14 }}>
               <div className="card-title">{editingTx ? t("Sửa giao dịch", "Edit transaction") : t("Thêm giao dịch", "Add transaction")}</div>
               {editingTx && (
-                <button className="btn btn-secondary tx-cancel-edit" onClick={cancelEdit}>
+                <button className="btn btn-secondary tx-cancel-edit" disabled={saving} onClick={cancelEdit}>
                   <Icons.x size={14} /> {t("Hủy", "Cancel")}
                 </button>
               )}
@@ -3488,33 +3470,17 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                 { id: "expense", label: t("Chi tiêu", "Expense"), icon: Icons.arrowUpRight, cls: "expense", btnStyle: { flex: 1, justifyContent: "center" } }
               ]}
               active={mode}
-              onChange={setMode}
+              onChange={next => { if (!saving) setMode(next); }}
               style={{ marginBottom: 14, width: "100%" }}
             />
 
-            <div className="tx-form-vertical">
-              <div className="quick-templates">
-                <div className="quick-template-head">
-                  <div className="quick-template-label">{t("Mẫu nhanh", "Quick templates")}</div>
-                  <div className="quick-template-tools">
-                    <button className="quick-template-tool" onClick={() => setShowTemplateModal(true)}>
-                      <Icons.pencil size={13} /> {t("Sửa", "Edit")}
-                    </button>
-                  </div>
-                </div>
-                <div className="quick-template-list">
-                  {quickTemplates.filter(tpl => tpl.type === mode).map(tpl => (
-                    <button
-                      key={tpl.id}
-                      className={"quick-template-btn " + tpl.type}
-                      onClick={() => applyTemplate(tpl)}
-                    >
-                      <span>{tpl.label || tpl.desc || t("Mẫu mới", "New template")}</span>
-                      <span className="num">{fmtShort(tpl.amount)}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <fieldset className="tx-form-vertical" disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
+              <QuickTemplatePicker
+                templates={quickTemplates}
+                type={mode}
+                onApply={applyTemplate}
+                onEdit={typeof onSaveQuickTemplates === "function" ? () => setShowTemplateModal(true) : null}
+              />
               <div className={"field tx-amount-field" + (fieldErrors.amount ? " field-error" : "") + (shakeField === "amount" ? " field-shake" : "")}>
                 <span className="field-label">{t("Số tiền", "Amount")}</span>
                 <MoneyInput value={amount} onChange={v => { setAmount(v); if (fieldErrors.amount) setFieldErrors(f => ({ ...f, amount: undefined })); }} />
@@ -3558,14 +3524,19 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                 />
                 {fieldErrors.desc && <span className="field-error-msg">{fieldErrors.desc}</span>}
               </div>
+              {editingTx && !saving && (
+                <LedgerDraftWarning original={editingTx} current={allTransactions.find(tx => tx.id === editingTx.id)} />
+              )}
+              {fieldErrors.save && <span className="field-error-msg" role="alert">{fieldErrors.save}</span>}
               <button
+                disabled={saving}
                 className={"btn tx-submit-btn" + (btnSuccess ? " btn-success" : "")}
                 onClick={handleSubmit}
               >
                 {btnSuccess || editingTx ? <Icons.check size={15} /> : <Icons.plus size={15} />}
-                {editingTx ? t("Lưu thay đổi", "Save changes") : (btnSuccess ? t("Đã thêm!", "Added!") : t("Thêm giao dịch", "Add transaction"))}
+                {saving ? t("Đang lưu…", "Saving…") : editingTx ? t("Lưu thay đổi", "Save changes") : (btnSuccess ? t("Đã thêm!", "Added!") : t("Thêm giao dịch", "Add transaction"))}
               </button>
-            </div>
+            </fieldset>
           </div>
 
         </aside>
@@ -3663,12 +3634,12 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                               {mode === "income" ? "+" : "−"}{fmt(tx.amount)}
                             </span>
                             <div className="tx-actions">
-                              <button className="tx-edit" title={t("Sửa", "Edit")}
+                              <button className="tx-edit" disabled={saving} title={t("Sửa", "Edit")}
                                 onClick={() => startEdit(tx)}>
                                 <Icons.pencil size={14} />
                               </button>
-                              <button className="tx-delete" title={t("Xóa", "Delete")}
-                                onClick={() => onDeleteTransaction && onDeleteTransaction(tx.id)}>
+                              <button className="tx-delete" disabled={saving} title={t("Xóa", "Delete")}
+                                onClick={() => submit(onDeleteTransaction, tx.id, tx)}>
                                 <Icons.trash size={14} />
                               </button>
                             </div>
@@ -3686,15 +3657,17 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
 
       {showCatModal && (
         <CategoryManagerModal
+          categories={categories}
+          quickTemplates={quickTemplates}
           usageCounts={catUsageCounts}
-          onSave={(list, renames, removed) => onSaveCategories && onSaveCategories(list, renames, removed)}
+          onSave={onSaveCategories}
           onClose={() => setShowCatModal(false)}
         />
       )}
       {showTemplateModal && (
         <QuickTemplateModal
+          categories={categories}
           templates={quickTemplates}
-          normalize={normalizeQuickTemplate}
           onSave={onSaveQuickTemplates}
           onClose={() => setShowTemplateModal(false)}
           typeFilter={isPhoneViewport ? mode : null}
@@ -3729,6 +3702,15 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
   const [editErrors, setEditErrors] = useState({});
   const [shakeAdd, setShakeAdd] = useState(null);
   const [shakeEdit, setShakeEdit] = useState(null);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const trySave = async (write) => {
+    if (savePending.current) return false;
+    savePending.current = true;
+    setSaving(true);
+    try { return await write() === true; }
+    finally { savePending.current = false; setSaving(false); }
+  };
 
   const filtered = useMemo(() => {
     if (filter === "all")    return debts;
@@ -3738,13 +3720,19 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
     return debts;
   }, [filter, debts]);
 
+  // A deleted/settled record may no longer pass the active filter. Keep only
+  // its draft visible until Cancel; totals still use the actual ledger.
+  const editingCurrent = editingDebt && debts.find(d => d.id === editingDebt.id);
+  const visible = editingDebt && !filtered.some(d => d.id === editingDebt.id)
+    ? [editingDebt, ...filtered] : filtered;
+
   const openOwe  = debts.filter(d => d.type === "owe"  && !d.settled).reduce((s, d) => s + d.amount, 0);
   const openOwed = debts.filter(d => d.type === "lend" && !d.settled).reduce((s, d) => s + d.amount, 0);
   const paidCount = debts.filter(d => d.settled).length;
   const oweCount  = debts.filter(d => d.type === "owe"  && !d.settled).length;
   const owedCount = debts.filter(d => d.type === "lend" && !d.settled).length;
 
-  const handleAdd = () => {
+  const handleAdd = async () => {
     const errors = {};
     if (!name.trim()) errors.name = t("Hãy nhập tên người.", "Please enter a person's name.");
     if (amt <= 0) errors.amt = t("Hãy nhập số tiền hợp lệ.", "Please enter a valid amount.");
@@ -3755,7 +3743,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
       setTimeout(() => setShakeAdd(null), 500);
       return;
     }
-    onAddDebt({ name: name.trim(), amount: amt, type, note: note.trim(), settled: false });
+    if (!await trySave(() => onAddDebt({ name: name.trim(), amount: amt, type, note: note.trim(), settled: false }))) return;
     setName(""); setAmt(0); setNote("");
     setAddErrors({});
   };
@@ -3778,7 +3766,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
     setEditErrors({});
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!editingDebt) return;
     const errors = {};
     if (!editName.trim()) errors.name = t("Hãy nhập tên người.", "Please enter a person's name.");
@@ -3790,12 +3778,12 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
       setTimeout(() => setShakeEdit(null), 500);
       return;
     }
-    onUpdateDebt && onUpdateDebt(editingDebt.id, {
+    if (!onUpdateDebt || !await trySave(() => onUpdateDebt(editingDebt.id, {
       name: editName.trim(),
       amount: editAmt,
       type: editType,
       note: editNote.trim(),
-    });
+    }, editingDebt))) return;
     cancelEdit();
   };
 
@@ -3872,7 +3860,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
           <input className="input" type="text" placeholder={t("Không bắt buộc", "Optional")}
             value={note} onChange={e => setNote(e.target.value)} />
         </div>
-        <button className="btn" style={{ height: 38, width: "100%" }} onClick={handleAdd}>
+        <button className="btn" style={{ height: 38, width: "100%" }} disabled={saving} onClick={handleAdd}>
           <Icons.plus size={14} /> {t("Thêm", "Add")}
         </button>
       </div>
@@ -3895,11 +3883,11 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
 
       {/* === List === */}
       <div className="card" style={{ padding: 14 }}>
-        {filtered.length === 0 ? (
+        {visible.length === 0 ? (
           <Empty icon="inbox" title={t("Không có khoản nợ", "No debts")} text={t("Tuyệt! Bạn đang sạch nợ.", "Nice! You're debt-free.")} />
         ) : (
           <div className="debt-list">
-            {filtered.map(d => {
+            {visible.map(d => {
               const initials = d.name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
               const color = debtColor(d.name);
               const isPaid = !!d.settled;
@@ -3907,6 +3895,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
               if (isEditing) {
                 return (
                   <div className="debt-edit-item" key={d.id}>
+                    {!saving && <LedgerDraftWarning original={editingDebt} current={editingCurrent} />}
                     <div className={"debt-edit-grid" + (editErrors.name || editErrors.amt ? " has-error" : "")}>
                       <div className={"debt-edit-cell" + (editErrors.name ? " field-error" : "") + (shakeEdit === "name" ? " field-shake" : "")}>
                         <input className="input" type="text" value={editName} onChange={e => { if (editErrors.name) setEditErrors(f => ({ ...f, name: undefined })); setEditName(e.target.value); }} />
@@ -3922,7 +3911,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                       </select>
                       <input className="input" type="text" value={editNote} onChange={e => setEditNote(e.target.value)} placeholder={t("Ghi chú", "Note")} />
                       <div className="debt-actions">
-                        <button className="btn" style={{ padding: "8px 12px", fontSize: 12 }} onClick={saveEdit}>{t("Lưu", "Save")}</button>
+                        <button className="btn" style={{ padding: "8px 12px", fontSize: 12 }} disabled={saving} onClick={saveEdit}>{t("Lưu", "Save")}</button>
                         <button className="btn-secondary btn" style={{ padding: "8px 12px", fontSize: 12 }} onClick={cancelEdit}>{t("Hủy", "Cancel")}</button>
                       </div>
                     </div>
@@ -3946,7 +3935,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                       <span className="debt-status-pill paid">
                         <Icons.check size={10} style={{ verticalAlign: "middle" }} /> {t("Xong", "Done")}
                       </span>
-                      <button className="btn-secondary btn debt-small-btn" onClick={() => onReopenDebt && onReopenDebt(d.id)}>
+                      <button className="btn-secondary btn debt-small-btn" onClick={() => onReopenDebt && onReopenDebt(d.id, d)}>
                         {t("Mở lại", "Reopen")}
                       </button>
                       <button className="debt-icon-btn" title={t("Sửa", "Edit")} onClick={() => startEdit(d)}>
@@ -3955,14 +3944,14 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                     </div>
                   ) : (
                     <div className="debt-actions">
-                      <button className="btn-secondary btn debt-small-btn" onClick={() => onSettleDebt && onSettleDebt(d.id)}>
+                      <button className="btn-secondary btn debt-small-btn" onClick={() => onSettleDebt && onSettleDebt(d.id, d)}>
                         {d.type === "owe" ? t("Trả", "Pay") : t("Thu", "Collect")}
                       </button>
                       <button className="debt-icon-btn" title={t("Sửa", "Edit")} onClick={() => startEdit(d)}>
                         <Icons.pencil size={13} />
                       </button>
                       <button className="tx-delete" title={t("Xóa", "Delete")}
-                        onClick={() => onDeleteDebt && onDeleteDebt(d.id)}
+                        onClick={() => onDeleteDebt && onDeleteDebt(d.id, d)}
                         style={{ opacity: 1, width: 28, height: 28 }}>
                         <Icons.trash size={13} />
                       </button>
@@ -3993,8 +3982,21 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   const [editingCat, setEditingCat] = useState(null);
   const [editCat, setEditCat] = useState(Object.keys(CATEGORIES)[0]);
   const [editAmt, setEditAmt] = useState(800000);
+  // Store the raw cap record, not the row enriched with chart statistics.
+  // undefined = pristine, null = a category with no budget when editing began.
+  const [original, setOriginal] = useState(undefined);
+  const current = budgets.find(b => b.cat === editCat) ?? null;
   const [confirmDelete, setConfirmDelete] = useState(null);
   const formRef = useRef(null);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const trySave = async (write) => {
+    if (savePending.current) return false;
+    savePending.current = true;
+    setSaving(true);
+    try { return await write() === true; }
+    finally { savePending.current = false; setSaving(false); }
+  };
   const today = new Date();
   const safeViewMonth = Number.isInteger(viewMonth) ? viewMonth : today.getMonth();
   const safeViewYear = Number.isInteger(viewYear) ? viewYear : today.getFullYear();
@@ -4026,6 +4028,7 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   const totalSpent = rows.reduce((s, r) => s + r.actual, 0);
 
   const handleStartEdit = (b) => {
+    setOriginal(budgets.find(row => row.cat === b.cat) ?? null);
     setEditingCat(b.cat);
     setEditCat(b.cat);
     setEditAmt(b.cap);
@@ -4033,19 +4036,20 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   };
 
   const handleCancel = () => {
+    setOriginal(undefined);
     setEditingCat(null);
     setEditCat(Object.keys(CATEGORIES)[0]);
     setEditAmt(800000);
   };
 
-  const handleSave = () => {
-    if (editAmt <= 0) return;
-    onSaveBudget(editCat, editAmt);
+  const handleSave = async () => {
+    if (editAmt <= 0 || !CATEGORIES[editCat]) return;
+    if (!await trySave(() => onSaveBudget(editCat, editAmt, original === undefined ? current : original))) return;
     handleCancel();
   };
 
-  const handleDelete = (cat) => {
-    onDeleteBudget(cat);
+  const handleDelete = async (cat) => {
+    if (!await trySave(() => onDeleteBudget(cat, confirmDelete))) return;
     setConfirmDelete(null);
     if (editingCat === cat) handleCancel();
   };
@@ -4106,15 +4110,22 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
               : t("Đặt mức chi tối đa hàng tháng cho từng danh mục", "Set a monthly spending cap for each category")}
           </div>
         </div>
-        {editingCat && (
+        {(editingCat || original !== undefined) && (
           <button className="btn btn-secondary" style={{ position: "absolute", top: 16, right: 20, height: 28, padding: "0 10px", fontSize: 12 }} onClick={handleCancel}>
             <Icons.x size={12} /> {t("Hủy", "Cancel")}
           </button>
         )}
+        {!saving && original !== undefined && <LedgerDraftWarning original={original} current={CATEGORIES[editCat] ? current : undefined} />}
         <div className="budget-form-grid">
           <div className="field">
             <span className="field-label">{t("Danh mục", "Category")}</span>
-            <select className="select" value={editCat} onChange={e => setEditCat(e.target.value)}>
+            <select className="select" value={editCat} disabled={saving} onChange={e => {
+              const cat = e.target.value;
+              setOriginal(budgets.find(b => b.cat === cat) ?? null);
+              setEditingCat(null);
+              setEditCat(cat);
+            }}>
+              {!CATEGORIES[editCat] && <option disabled value={editCat}>{editCat}</option>}
               {Object.values(CATEGORIES).map(c => (
                 <option key={c.name} value={c.name}>{c.emoji} {c.name}</option>
               ))}
@@ -4122,9 +4133,12 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
           </div>
           <div className="field">
             <span className="field-label">{t("Hạn mức / tháng", "Limit / month")}</span>
-            <MoneyInput value={editAmt} onChange={setEditAmt} />
+            <MoneyInput value={editAmt} onChange={amount => {
+              if (original === undefined) setOriginal(current);
+              setEditAmt(amount);
+            }} />
           </div>
-          <button className="btn" style={{ height: 38 }} onClick={handleSave}>
+          <button className="btn" style={{ height: 38 }} disabled={saving || !CATEGORIES[editCat]} onClick={handleSave}>
             <Icons.check size={14} /> {editingCat ? t("Lưu", "Save") : t("Thêm", "Add")}
           </button>
         </div>
@@ -4174,7 +4188,7 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
                       <Icons.pencil size={14} />
                     </button>
                     <button className="budget-action-btn danger" title={t("Xóa", "Delete")}
-                      onClick={() => setConfirmDelete(r.cat)}>
+                      onClick={() => setConfirmDelete(budgets.find(b => b.cat === r.cat))}>
                       <Icons.trash size={14} />
                     </button>
                   </div>
@@ -4206,14 +4220,15 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
                 </span>
               </div>
 
-              {confirmDelete === r.cat && (
+              {confirmDelete?.cat === r.cat && (
                 <div className="budget-confirm">
+                  {!saving && <LedgerDraftWarning original={confirmDelete} current={budgets.find(b => b.cat === r.cat)} />}
                   <span>{t(<>Xóa ngân sách <b>{r.name}</b>?</>, <>Delete budget <b>{r.name}</b>?</>)}</span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn btn-secondary" style={{ padding: "6px 12px", fontSize: 12 }}
                       onClick={() => setConfirmDelete(null)}>{t("Hủy", "Cancel")}</button>
                     <button className="btn" style={{ padding: "6px 12px", fontSize: 12, background: "var(--c-red)" }}
-                      onClick={() => handleDelete(r.cat)}>{t("Xóa", "Delete")}</button>
+                      disabled={saving} onClick={() => handleDelete(r.cat)}>{t("Xóa", "Delete")}</button>
                   </div>
                 </div>
               )}
@@ -4231,53 +4246,137 @@ window.Budget = Budget;
 // notes.jsx — Financial notes
 // ============================================================
 
-// Notes — freeform financial reminders and decisions
-
-function Notes({ notes = "", onSaveNotes }) {
+function NoteSaveStatus({ status, readOnly, onRetry }) {
   const t = useT();
-  const [draft, setDraft] = useState(notes || "");
-  const [savedAt, setSavedAt] = useState(null);
+  const labels = {
+    draft: t("Chưa lưu", "Not saved"),
+    saving: t("Đang lưu…", "Saving…"),
+    saved: t("Đã lưu", "Saved"),
+    conflict: t("Có hai phiên bản", "Two versions"),
+    local: t("Đã lưu trên máy, chưa đồng bộ", "Saved on this device, not synced"),
+    error: t("Chưa lưu được ghi chú", "Couldn't save notes"),
+  };
+  const retry = !readOnly && (status === "error" || status === "local") && typeof onRetry === "function";
+  return (
+    <>
+      <span className="note-save-status" role="status">
+        {readOnly ? t("Chỉ xem", "Read only") : labels[status] || t("Tự lưu khi bạn nhập", "Auto-saves as you type")}
+      </span>
+      {retry && <button type="button" className="btn btn-secondary" onClick={() => onRetry()}>{t("Thử lại", "Retry")}</button>}
+    </>
+  );
+}
 
+// The editable textarea remains the draft, so both versions stay visible.
+function NoteConflict({ server, busy, onChoose }) {
+  const t = useT();
+  return (
+    <div style={{ display: "grid", gap: 10, padding: "12px 0" }}>
+      <strong role="alert">{t("Ghi chú đã thay đổi trên thiết bị khác.", "This note changed on another device.")}</strong>
+      <span>{t("Bản máy chủ", "Server version")}</span>
+      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 150, overflowY: "auto", padding: 12, background: "var(--surface-2)", borderRadius: "var(--r-md)" }}>
+        {server || <em>{t("Ghi chú trống", "Empty note")}</em>}
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onChoose("server")}>{t("Dùng bản máy chủ", "Use server version")}</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => onChoose("mine")}>{t("Giữ bản của tôi", "Keep my version")}</button>
+      </div>
+      <strong>{t("Bản nháp của tôi", "My draft")}</strong>
+    </div>
+  );
+}
+
+function NoteDialog({ notes, noteSync, notesStatus, notesReadOnly, onSaveNotes, onClose }) {
+  const t = useT();
+  // A mounted editor never borrows a newer snapshot as its starting version.
+  const [opening] = useState(() => ({ base: noteSync.base, text: notes }));
+  const [text, setText] = useState(opening.text);
+  const [busy, setBusy] = useState(false);
+  const conflict = noteSync.online && opening.base !== noteSync.canonical && text !== noteSync.canonical;
+  const blocked = notesReadOnly || busy || notesStatus === "saving";
+
+  // Keep an actual edit across navigation/reload while the user compares versions.
   useEffect(() => {
-    setDraft(notes || "");
-  }, [notes]);
+    if (conflict && !blocked && text !== opening.text && text !== notes) {
+      onSaveNotes(text, { base: opening.base, hold: true });
+    }
+  }, [conflict, blocked, text, opening, notes, onSaveNotes]);
 
-  useEffect(() => {
-    const next = draft || "";
-    if (next === (notes || "")) return;
+  async function submit(choice) {
+    if (blocked) return;
+    setBusy(true);
+    const ok = await (choice
+      ? noteSync.choose(choice, text)
+      : onSaveNotes(text, { base: opening.base, immediate: true }));
+    if (ok) onClose();
+    else setBusy(false);
+  }
 
-    const timer = setTimeout(() => {
-      onSaveNotes(next);
-      setSavedAt(new Date());
-    }, 650);
+  return (
+    <Modal
+      title={t("Ghi chú tài chính", "Financial notes")}
+      onClose={() => { if (!busy) onClose(); }}
+      width={460}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClose}>
+            {conflict ? t("Đóng", "Close") : t("Hủy", "Cancel")}
+          </button>
+          {!conflict && <button type="button" className="btn" disabled={blocked} onClick={() => submit()}>{t("Lưu", "Save")}</button>}
+        </>
+      }
+    >
+      {conflict && <NoteConflict server={noteSync.canonical} busy={blocked} onChoose={submit} />}
+      <textarea
+        aria-label={t("Ghi chú tài chính", "Financial notes")}
+        style={{
+          width: "100%", minHeight: 140, resize: "vertical",
+          background: "var(--surface-2)", border: "0.5px solid var(--border)",
+          borderRadius: "var(--r-md)", padding: "10px 12px",
+          fontSize: 14, color: "var(--text)", outline: "none",
+          fontFamily: "inherit", lineHeight: 1.6, boxSizing: "border-box",
+        }}
+        placeholder={t("Ghi chú nhanh…", "Quick note…")}
+        readOnly={blocked}
+        value={text}
+        onChange={e => setText(e.target.value)}
+      />
+      <NoteSaveStatus status={conflict ? "conflict" : text === notes ? notesStatus : "draft"} readOnly={notesReadOnly} />
+    </Modal>
+  );
+}
 
-    return () => clearTimeout(timer);
-  }, [draft, notes, onSaveNotes]);
-
-  const noteLength = draft.trim().length;
-  const savedTime = savedAt
-    ? savedAt.toLocaleTimeString(t.lang === "en" ? "en-US" : "vi-VN", { hour: "2-digit", minute: "2-digit" })
-    : null;
-  const savedLabel = savedTime
-    ? t(`Đã lưu ${savedTime}`, `Saved ${savedTime}`)
-    : t("Tự lưu khi bạn nhập", "Auto-saves as you type");
-
+// App owns the current draft and schedules any remote sync. There is no
+// component timer to lose on navigation or flush into another user's session.
+function Notes({ notes = "", noteSync, onSaveNotes, notesReadOnly, notesStatus, onRetryNotes }) {
+  const t = useT();
+  const readOnly = notesReadOnly || typeof onSaveNotes !== "function";
+  const text = typeof notes === "string" ? notes : "";
   return (
     <div className="page fade-in notes-page">
       <PageHeader greet="Note" title={t("Ghi chú tài chính", "Financial notes")}>
-        <span className="note-save-status">{savedLabel}</span>
+        <NoteSaveStatus status={notesStatus} readOnly={readOnly} onRetry={onRetryNotes} />
       </PageHeader>
 
+      {noteSync.conflict && (
+        <NoteConflict
+          server={noteSync.canonical}
+          busy={readOnly || notesStatus === "saving"}
+          onChoose={choice => noteSync.choose(choice, text)}
+        />
+      )}
       <section className="note-editor card">
         <textarea
           className="note-textarea"
-          value={draft}
-          onChange={e => setDraft(e.target.value)}
+          aria-label={t("Ghi chú tài chính", "Financial notes")}
+          value={text}
+          readOnly={readOnly}
+          onChange={e => onSaveNotes(e.target.value)}
           placeholder={t("Ghi lại những việc cần nhớ: tiền trọ, khoản sắp phải trả, quyết định chi tiêu, mục tiêu tiết kiệm...", "Jot down what to remember: rent, upcoming payments, spending decisions, savings goals...")}
           spellCheck={false}
         />
         <div className="note-footer">
-          <span>{noteLength} {t("ký tự", "characters")}</span>
+          <span>{text.trim().length} {t("ký tự", "characters")}</span>
           <span>{t("Được lưu cùng dữ liệu tài chính của bạn", "Saved alongside your financial data")}</span>
         </div>
       </section>
@@ -4285,28 +4384,164 @@ function Notes({ notes = "", onSaveNotes }) {
   );
 }
 
-// ============================================================
-// Admin — owner-only account management dashboard (read-only)
-// ============================================================
+// Keep draft state above the route so leaving Notes never cancels an edit.
+function noteDraftStorageKey(uid) {
+  return "fintrack-note-draft:" + uid;
+}
 
-// Mirrors the app's money math: balance = income − expense (see admin/users.mjs).
-function summarizeUserDoc(data) {
-  const txns  = Array.isArray(data?.transactions) ? data.transactions : [];
-  const debts = Array.isArray(data?.debts) ? data.debts : [];
-  const goals = Array.isArray(data?.goals) ? data.goals : [];
-  const sum = (items, pred) => items.filter(pred).reduce((s, it) => s + (Number(it.amount) || 0), 0);
-  const income  = sum(txns, t => t.type === "income");
-  const expense = sum(txns, t => t.type === "expense");
+function readNoteDraft(uid) {
+  try {
+    const row = JSON.parse(localStorage.getItem(noteDraftStorageKey(uid)) || "null");
+    return row && typeof row.value === "string" && typeof row.base === "string"
+      ? { uid, value: row.value, base: row.base } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeNoteDraft(uid, draft) {
+  try {
+    if (draft) localStorage.setItem(noteDraftStorageKey(uid), JSON.stringify({ value: draft.value, base: draft.base }));
+    else localStorage.removeItem(noteDraftStorageKey(uid));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function useNoteDraft({ uid, loaded, source, notes, commit }) {
+  const [draft, renderDraft] = useState(null);
+  const [status, setStatus] = useState("saved");
+  const live = useRef(null);
+  const pending = useRef(null);
+  const timer = useRef(null);
+  const saving = useRef(null);
+  const awaitingSnapshot = useRef(null);
+  const generation = useRef(0);
+  live.current = { uid, loaded, source, notes, commit };
+
+  useEffect(() => {
+    saving.current = null;
+    awaitingSnapshot.current = null;
+    pending.current = uid ? readNoteDraft(uid) : null;
+    renderDraft(pending.current);
+    setStatus(pending.current ? "local" : "saved");
+    return () => {
+      generation.current++;
+      clearTimeout(timer.current);
+    };
+  }, [uid]);
+
+  // A transaction can resolve before the canonical listener catches up.
+  // Keep a second edit (even an undo) until that specific snapshot arrives.
+  useEffect(() => {
+    const ack = awaitingSnapshot.current;
+    if (!ack || ack.uid !== uid || !loaded || source !== "remote" || notes === ack.base) return;
+    awaitingSnapshot.current = null;
+    if (notes === ack.value && pending.current?.base === notes) schedule();
+  }, [uid, loaded, source, notes]);
+
+  function setDraft(row) {
+    pending.current = row;
+    renderDraft(row);
+    return writeNoteDraft(uid, row);
+  }
+
+  function schedule() {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 650);
+  }
+
+  async function flush() {
+    const current = live.current;
+    const row = pending.current;
+    if (!uid || uid !== current.uid || !current.loaded || current.source !== "remote") return false;
+    if (!row || row.uid !== uid || saving.current || awaitingSnapshot.current) return false;
+    clearTimeout(timer.current);
+    if (row.value === current.notes) {
+      setDraft(null);
+      setStatus("saved");
+      return true;
+    }
+    if (row.base !== current.notes) return false; // Resolve explicitly, never silently rebase.
+    const session = generation.current;
+    saving.current = row;
+    setStatus("saving");
+    let ok = false;
+    try {
+      ok = await current.commit({ notes: row.value }, { expected: { notes: row.base } }) === true;
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (saving.current === row) saving.current = null;
+    }
+    if (live.current.uid !== uid || generation.current !== session) return false;
+    if (!ok) {
+      setStatus("error");
+      return false;
+    }
+    const newest = pending.current;
+    if (newest?.uid === uid && newest.value !== row.value) {
+      // Only advance over our own confirmed write, never over another device's edit.
+      const cached = setDraft({ ...newest, base: row.value });
+      setStatus(cached ? "local" : "error");
+      if (live.current.notes === row.base) awaitingSnapshot.current = row;
+      else schedule();
+    } else {
+      setDraft(null);
+      setStatus("saved");
+    }
+    return true;
+  }
+
+  function edit(value, { base, immediate = false, hold = false } = {}) {
+    if (!uid || !loaded || live.current.uid !== uid || !live.current.loaded) return false;
+    const previous = pending.current?.uid === uid ? pending.current : null;
+    // Dialog callers supply a snapshot from when the editor opened, not when Save was clicked.
+    const row = { uid, value, base: base ?? previous?.base ?? notes };
+    clearTimeout(timer.current);
+    const cached = setDraft(row);
+    setStatus(cached ? "local" : "error");
+    if (hold || live.current.source !== "remote") return cached;
+    if (immediate) return flush();
+    schedule();
+    return true;
+  }
+
+  // Both choices apply only to the server copy the user actually reviewed.
+  // A later server revision must be reviewed again, including during the CAS.
+  function choose(choice, value) {
+    const current = live.current;
+    if (!uid || current.uid !== uid || !current.loaded || current.source !== "remote"
+        || current.notes !== notes || saving.current || awaitingSnapshot.current) return false;
+    if (choice === "mine") return edit(value, { base: notes, immediate: true });
+    if (choice !== "server") return false;
+    clearTimeout(timer.current);
+    if (!writeNoteDraft(uid, null)) {
+      setStatus("error");
+      return false;
+    }
+    pending.current = null;
+    renderDraft(null);
+    setStatus("saved");
+    return true;
+  }
+
+  const row = draft?.uid === uid ? draft : null;
+  const online = !!uid && loaded && source === "remote";
+  const waiting = online && awaitingSnapshot.current?.uid === uid && awaitingSnapshot.current.base === notes;
+  const conflict = !!row && online && !waiting && row.base !== notes && row.value !== notes
+    && saving.current?.value !== notes;
   return {
-    income,
-    expense,
-    balance: income - expense,
-    owe:  sum(debts, d => d.type === "owe"  && !d.settled),
-    lend: sum(debts, d => d.type === "lend" && !d.settled),
-    goalSaved: goals.reduce((s, g) => s + (Number(g.current) || 0), 0),
-    txCount: txns.length,
+    notes: row?.value ?? notes,
+    noteSync: { canonical: waiting ? awaitingSnapshot.current.value : notes, base: row?.base ?? notes, online, conflict, choose },
+    onSaveNotes: edit,
+    onRetryNotes: online && !waiting ? flush : null,
+    notesStatus: conflict ? "conflict" : waiting ? "saving" : status,
+    notesReadOnly: !uid || !loaded,
   };
 }
+
 
 function Settings({ theme, onTheme, lang, onLang, authUser, userLabel, userInitial, isOwner, isAdmin, onNavigate }) {
   const t = useT();
@@ -4384,404 +4619,23 @@ function Settings({ theme, onTheme, lang, onLang, authUser, userLabel, userIniti
   );
 }
 
-// ============================================================
-// AdminPanel — owner-only account management dashboard (read-only)
-// ============================================================
-
-function RoleModal({ currentRole, onSave, onCancel }) {
-  const t = useT();
-  const [role, setRole] = useState(currentRole || "");
-  return (
-    <Modal title={t("Phân quyền", "Set Role")} onClose={onCancel}>
-      <div className="field" style={{ marginBottom: 20 }}>
-        <label className="field-label">{t("Tên role", "Role name")}</label>
-        <input className="input" type="text" value={role} onChange={e => setRole(e.target.value)} placeholder="admin, moderator, user…" autoFocus />
-      </div>
-      <div className="modal-footer" style={{ padding: 0 }}>
-        <button className="btn btn-secondary" onClick={onCancel}>{t("Huỷ", "Cancel")}</button>
-        <button className="btn" style={{ background: "var(--accent)", color: "#fff", border: "none" }} onClick={() => onSave(role.trim())}>{t("Lưu", "Save")}</button>
-      </div>
-    </Modal>
-  );
-}
-
-// Shows the exact CLI command for an admin action (runs on your machine).
-function CliModal({ command, note, onClose }) {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(command).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  };
-  return (
-    <Modal title={t("Thao tác qua CLI", "Run via CLI")} onClose={onClose}>
-      <p style={{ margin: "0 0 12px 0", color: "var(--text-2)", fontSize: 13.5, lineHeight: 1.5 }}>{note}</p>
-      <pre className="admin-cli-command" onClick={copy} title={t("Bấm để sao chép", "Click to copy")}>{command}</pre>
-      <div className="modal-footer" style={{ padding: 0 }}>
-        <button className="btn btn-secondary" onClick={onClose}>{t("Đóng", "Close")}</button>
-        <button className="btn" style={{ background: "var(--accent)", color: "#fff", border: "none" }} onClick={copy}>
-          {copied ? t("Đã sao chép ✓", "Copied ✓") : t("Sao chép lệnh", "Copy command")}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
+// Account administration deliberately does not read financial documents.
+// Manage Auth accounts in the Firebase Console or with the local admin CLI.
 function AdminPanel({ onNavigate }) {
   const t = useT();
-  const [status, setStatus]       = useState("loading");
-  const [rows, setRows]           = useState([]);
-  const [errorMsg, setErrorMsg]   = useState("");
-  const [query, setQuery]         = useState("");
-  const [reloadKey, setReloadKey] = useState(0);
-  const [expandedUid, setExpandedUid] = useState(null);
-
-  // Action state
-  const [roleModal, setRoleModal] = useState(null); // { row }
-  const [cliModal, setCliModal]   = useState(null); // { command, note }
-
-  // ── Load user list ───────────────────────────────────────
-
-  useEffect(() => {
-    let cancelled = false;
-    setStatus("loading");
-    setErrorMsg("");
-    getFirebaseApp();
-    firebase.firestore().collection("fintrackUsers").get()
-      .then(snap => {
-        if (cancelled) return;
-        const list = snap.docs.map(doc => {
-          const d = doc.data() || {};
-          const created = d.createdAt && typeof d.createdAt.toDate === "function"
-            ? d.createdAt.toDate()
-            : null;
-          return { uid: doc.id, email: d.ownerEmail || "", createdAt: created, txns: d.transactions || [], debts: d.debts || [], ...summarizeUserDoc(d) };
-        });
-        setRows(list);
-        setStatus("ready");
-      })
-      .catch(err => {
-        if (cancelled) return;
-        console.error("Admin load failed:", err);
-        setErrorMsg(err?.code || err?.message || "unknown");
-        setStatus("error");
-      });
-    return () => { cancelled = true; };
-  }, [reloadKey]);
-
-  // ── CLI command helpers ───────────────────────────────────
-
-  const cliCommand = (cmd, row) => `cd admin && node users.mjs ${cmd} "${row.email || row.uid}"`;
-
-  const showCli = (cmd, row, note) => setCliModal({ command: cliCommand(cmd, row), note });
-
-  // ── Detail expand ─────────────────────────────────────────
-
-  const toggleDetail = (uid) => {
-    setExpandedUid(prev => prev === uid ? null : uid);
-  };
-
-  // ── Filter & sort ────────────────────────────────────────
-
-  const filtered = useMemo(() => {
-    let list = rows;
-    const q = query.trim().toLowerCase();
-    if (q) list = list.filter(r => r.email.toLowerCase().includes(q) || r.uid.toLowerCase().includes(q));
-    return list;
-  }, [rows, query]);
-
-  const sorted = useMemo(() => [...filtered].sort((a, b) => b.balance - a.balance), [filtered]);
-
-  // ── Totals ───────────────────────────────────────────────
-
-  const totals = useMemo(() => sorted.reduce((acc, r) => ({
-    users:   acc.users + 1,
-    balance: acc.balance + r.balance,
-    income:  acc.income + r.income,
-    expense: acc.expense + r.expense,
-    owe:     acc.owe + r.owe,
-    lend:    acc.lend + r.lend,
-    txCount: acc.txCount + r.txCount,
-  }), { users: 0, balance: 0, income: 0, expense: 0, owe: 0, lend: 0, txCount: 0 }), [sorted]);
-
-  const dateFmt = (d) => d
-    ? d.toLocaleDateString(t.lang === "en" ? "en-US" : "vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })
-    : "—";
-
-  // ── Activity stats ───────────────────────────────────────
-
-  const activity = useMemo(() => {
-    const now = new Date();
-    const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-    const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const lastMonthKey = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, "0")}`;
-
-    const activeUsersThis = new Set();
-    const activeUsersLast = new Set();
-    let txTotal = 0;
-
-    for (const r of rows) {
-      for (const tx of (r.txns || [])) {
-        txTotal++;
-        const tKey = String(tx.date || "").slice(0, 7);
-        if (tKey === thisMonthKey) activeUsersThis.add(r.uid);
-        if (tKey === lastMonthKey) activeUsersLast.add(r.uid);
-      }
-    }
-
-    return {
-      txTotal,
-      activeThisMonth: activeUsersThis.size,
-      activeLastMonth: activeUsersLast.size,
-    };
-  }, [rows, t.lang]);
-
-  const stats = [
-    { label: t("Tài khoản", "Accounts"),     value: String(totals.users),        tone: "neutral" },
-    { label: t("Tổng số dư", "Total balance"), value: formatCurrency(totals.balance), tone: totals.balance < 0 ? "negative" : "positive" },
-    { label: t("Tổng thu", "Total income"),   value: formatCurrency(totals.income),  tone: "positive" },
-    { label: t("Tổng chi", "Total expense"),  value: formatCurrency(totals.expense), tone: "negative" },
-  ];
-
-  // ── Render ───────────────────────────────────────────────
-
   return (
-    <div className="page fade-in admin-page">
-      <PageHeader greet="Admin" title={t("Quản lý tài khoản", "Account management")}>
-        {onNavigate && (
-          <button
-            type="button"
-            className="btn btn-secondary admin-back"
-            onClick={() => onNavigate("settings")}
-            style={{ marginRight: 8 }}
-          >
-            <Icons.chevLeft size={14} /> {t("Cài đặt", "Settings")}
-          </button>
-        )}
-        <button
-          className="btn btn-secondary admin-refresh"
-          onClick={() => setReloadKey(k => k + 1)}
-          disabled={status === "loading"}
-        >
-          <Icons.clock size={14} /> {t("Tải lại", "Refresh")}
-        </button>
-      </PageHeader>
-
-      <div className="admin-stats">
-        {stats.map(s => (
-          <div key={s.label} className={"admin-stat admin-stat-" + s.tone}>
-            <span className="admin-stat-value num">{s.value}</span>
-            <span className="admin-stat-label">{s.label}</span>
-          </div>
-        ))}
-      </div>
-
-      {status === "ready" && rows.length > 0 && (
-        <div className="admin-activity">
-          <div className="card admin-activity-card">
-            <div className="card-header">
-              <div className="card-title">{t("Thống kê hoạt động", "Activity stats")}</div>
-            </div>
-            <div className="admin-activity-grid">
-              {/* Active users */}
-              <div className="admin-activity-item">
-                <div className="admin-activity-label"><span className="admin-dot dot-blue" />{t("User hoạt động", "Active users")}</div>
-                <div className="admin-activity-big">
-                  {activity.activeThisMonth}
-                  <span className="admin-activity-sub">
-                    {activity.activeLastMonth > 0
-                      ? (activity.activeThisMonth >= activity.activeLastMonth ? "▲" : "▼") + " " + activity.activeLastMonth
-                      : t("tháng này", "this month")}
-                  </span>
-                </div>
-                <div className="admin-activity-text">{t("có giao dịch trong tháng này", "with transactions this month")}</div>
-              </div>
-
-              {/* Total transactions */}
-              <div className="admin-activity-item">
-                <div className="admin-activity-label"><span className="admin-dot dot-orange" />{t("Tổng giao dịch", "Total transactions")}</div>
-                <div className="admin-activity-big">{activity.txTotal}</div>
-                <div className="admin-activity-text">{t("của mọi tài khoản", "across all accounts")}</div>
-              </div>
-            </div>
-          </div>
+    <div className="page settings-page slide-up">
+      <PageHeader title={t("Quản lý tài khoản", "Account administration")} greet="Admin" />
+      <section className="card admin-table-card">
+        <div className="card-header">
+          <div className="card-title">{t("Quản lý tài khoản, không đọc dữ liệu tài chính", "Manage accounts without reading financial data")}</div>
         </div>
-      )}
-
-      {status === "error" ? (
-        <section className="card admin-error" role="alert">
-          <div className="admin-error-title">
-            <Icons.alertTri size={16} /> {t("Không đọc được danh sách tài khoản", "Couldn't load the account list")}
-          </div>
-          <p className="admin-error-text">
-            {t(
-              "Firestore đang chặn việc đọc dữ liệu của các tài khoản khác. Thêm quyền cho chủ tài khoản trong Firestore Rules rồi bấm Tải lại:",
-              "Firestore is blocking reads of other accounts' data. Grant the owner read access in your Firestore Rules, then press Refresh:"
-            )}
-          </p>
-          <pre className="admin-rule">{`match /fintrackUsers/{uid} {
-  allow read, write: if request.auth != null && request.auth.uid == uid;
-  allow read: if request.auth != null
-    && request.auth.token.email == "${OWNER_EMAIL}";
-}`}</pre>
-          <p className="admin-error-code">{t("Mã lỗi", "Error code")}: {errorMsg}</p>
-        </section>
-      ) : status === "loading" ? (
-        <section className="card admin-loading">{t("Đang tải…", "Loading…")}</section>
-      ) : rows.length === 0 ? (
-        <Empty icon="users" title={t("Chưa có tài khoản nào", "No accounts yet")} />
-      ) : (
-        <section className="card admin-table-card">
-          <div className="admin-table-head">
-            <div className="admin-search">
-              <Icons.search size={14} />
-              <input
-                className="input"
-                type="search"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-                placeholder={t("Tìm theo email hoặc UID…", "Search by email or UID…")}
-              />
-            </div>
-            <span className="admin-count">
-              {sorted.length}/{rows.length} {t("tài khoản", "accounts")}
-            </span>
-          </div>
-          <div className="admin-table-scroll">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>{t("Tài khoản", "Account")}</th>
-                  <th className="num">{t("Số dư", "Balance")}</th>
-                  <th className="num">{t("Thu", "Income")}</th>
-                  <th className="num">{t("Chi", "Expense")}</th>
-                  <th className="num">{t("Đang nợ", "Owes")}</th>
-                  <th className="num">{t("Cho vay", "Lent")}</th>
-                  <th className="num">{t("GD", "Txns")}</th>
-                  <th>{t("Tạo lúc", "Created")}</th>
-                  <th>{t("Thao tác", "Actions")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.map(r => {
-                  const isOwnerRow = r.email.toLowerCase() === OWNER_EMAIL;
-                  return (
-                    <React.Fragment key={r.uid}>
-                      <tr
-                        className={(isOwnerRow ? "admin-row-owner " : "") + (expandedUid === r.uid ? "admin-row-expanded" : "")}
-                        onClick={() => toggleDetail(r.uid)}
-                        style={{ cursor: "pointer" }}
-                      >
-                        <td>
-                          <div className="admin-user">
-                            <span className="admin-user-email">{r.email || t("(không có email)", "(no email)")}</span>
-                            {isOwnerRow && <span className="admin-badge">Owner</span>}
-                            <span className="admin-user-uid">{r.uid}</span>
-                          </div>
-                        </td>
-                        <td className={"num" + (r.balance < 0 ? " negative" : "")}>{formatCurrency(r.balance)}</td>
-                        <td className="num">{formatCurrency(r.income)}</td>
-                        <td className="num">{formatCurrency(r.expense)}</td>
-                        <td className="num">{r.owe ? formatCurrency(r.owe) : "—"}</td>
-                        <td className="num">{r.lend ? formatCurrency(r.lend) : "—"}</td>
-                        <td className="num">{r.txCount}</td>
-                        <td className="admin-date">{dateFmt(r.createdAt)}</td>
-                        <td onClick={e => e.stopPropagation()}>
-                          {!isOwnerRow && (
-                            <div className="admin-actions">
-                              <button
-                                className="admin-action-btn admin-action-toggle"
-                                title={t("Khoá tài khoản (CLI)", "Disable (CLI)")}
-                                onClick={() => showCli("disable", r, t(
-                                  "Chạy lệnh này trên máy bạn (thư mục dự án FinTrack) để khoá đăng nhập tài khoản này:",
-                                  "Run this on your machine (FinTrack project folder) to block sign-in for this account:"
-                                ))}
-                              >
-                                <Icons.eyeOff size={14} />
-                              </button>
-                              <button
-                                className="admin-action-btn admin-action-role"
-                                title={t("Phân quyền (CLI)", "Set role (CLI)")}
-                                onClick={() => setRoleModal({ row: r })}
-                              >
-                                <Icons.gear size={14} />
-                              </button>
-                              <button
-                                className="admin-action-btn admin-action-reset"
-                                title={t("Đặt lại mật khẩu (CLI)", "Reset password (CLI)")}
-                                onClick={() => showCli("reset", r, t(
-                                  "Chạy lệnh này trên máy bạn để tạo link đặt lại mật khẩu cho tài khoản này:",
-                                  "Run this on your machine to generate a password reset link for this account:"
-                                ))}
-                              >
-                                <Icons.bell size={14} />
-                              </button>
-                              <button
-                                className="admin-action-btn admin-action-delete"
-                                title={t("Xoá tài khoản (CLI)", "Delete account (CLI)")}
-                                onClick={() => showCli("delete", r, t(
-                                  "Chạy lệnh này trên máy bạn để xoá tài khoản. Thêm --with-data nếu muốn xoá luôn dữ liệu Firestore:",
-                                  "Run this on your machine to delete this account. Add --with-data to also remove Firestore data:"
-                                ))}
-                              >
-                                <Icons.trash size={14} />
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                      {expandedUid === r.uid && (
-                        <tr className="admin-detail-row">
-                          <td colSpan={9}>
-                            <div className="admin-detail-panel">
-                              <div className="admin-detail-grid">
-                                <div className="admin-detail-item"><strong>UID:</strong> {r.uid}</div>
-                                <div className="admin-detail-item"><strong>Email:</strong> {r.email || "—"}</div>
-                                <div className="admin-detail-item"><strong>{t("Số giao dịch", "Transactions")}:</strong> {r.txCount}</div>
-                                <div className="admin-detail-item"><strong>{t("Ngày tạo", "Created")}:</strong> {dateFmt(r.createdAt)}</div>
-                                <div className="admin-detail-item"><strong>{t("Đang nợ", "Owes")}:</strong> {formatCurrency(r.owe)}</div>
-                                <div className="admin-detail-item"><strong>{t("Cho vay", "Lent")}:</strong> {formatCurrency(r.lend)}</div>
-                              </div>
-                              <div className="admin-detail-cli">
-                                {t("Xem chi tiết đầy đủ (role, trạng thái, lần đăng nhập cuối…) qua CLI:", "See full details (role, status, last login…) via CLI:")}
-                                <code className="admin-cli-inline" onClick={() => { navigator.clipboard?.writeText(cliCommand("get", r)).catch(() => {}); }}>
-                                  cd admin && node users.mjs get "{r.email || r.uid}"
-                                </code>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* Role Modal */}
-      {roleModal && (
-        <RoleModal
-          currentRole={""}
-          onSave={(role) => {
-            if (role) showCli("set-role " + role, roleModal.row, t(
-              "Chạy lệnh này trên máy bạn để gán role \"" + role + "\" cho tài khoản này:",
-              "Run this on your machine to assign the role \"" + role + "\" to this account:"
-            ));
-            setRoleModal(null);
-          }}
-          onCancel={() => setRoleModal(null)}
-        />
-      )}
-
-      {/* CLI command modal */}
-      {cliModal && (
-        <CliModal command={cliModal.command} note={cliModal.note} onClose={() => setCliModal(null)} />
-      )}
+        <div className="route-form" style={{ padding: "0 18px 18px" }}>
+          <p>{t("Dùng mục Authentication trong Firebase Console hoặc CLI trên máy của bạn để quản lý tài khoản. Trang này không tải giao dịch, khoản nợ hay ghi chú của người khác.", "Use Firebase Console Authentication or the local CLI to manage accounts. This page does not load other users’ transactions, debts or notes.")}</p>
+          <p><code>cd admin</code><br /><code>node users.mjs list</code></p>
+          <button type="button" className="btn btn-secondary" onClick={() => onNavigate?.("settings")}>{t("Về Cài đặt", "Back to Settings")}</button>
+        </div>
+      </section>
     </div>
   );
 }
@@ -4795,30 +4649,6 @@ function AdminPanel({ onNavigate }) {
 // Root app — Firebase connection + state management
 // (useState, useEffect, useMemo, useRef, useCallback are globally declared in components.jsx)
 
-const _SEED = {
-  transactions: [
-    { id: 1778822968346, type: "expense", desc: "tiền trọ, điện, nước, điều hòa, dịch vụ", amount: 2150000, cat: "Thuê trọ",  date: "2026-05-15" },
-    { id: 1778822564137, type: "income",  desc: "tiền tài khoản từ trước đó",               amount: 2126000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820901654, type: "income",  desc: "đổi từ tài khoản ra tiền mặt",             amount:  300000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820850607, type: "income",  desc: "anh chị cho",                               amount:  200000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820461601, type: "income",  desc: "bố chuyển",                                 amount: 3000000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820411461, type: "expense", desc: "du lịch Hạ Long",                           amount: 2856000, cat: "Du lịch",  date: "2026-05-15" },
-    { id: 1778818830478, type: "expense", desc: "Tiktok",                                     amount:   20000, cat: "Mua sắm",  date: "2026-05-15" },
-    { id: 1778818766842, type: "expense", desc: "Claude AI",                                  amount:  600000, cat: "Học tập",  date: "2026-05-15" },
-    { id: 1778818538887, type: "expense", desc: "bún chả, nước lọc",                         amount:   50000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781242777, type: "income",  desc: "tiền còn dư từ tháng trc",                  amount:    3220, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778781183955, type: "expense", desc: "mỳ tôm, nước lọc, sữa fami",               amount:   50000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781118116, type: "expense", desc: "Bún cá",                                     amount:   25000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781069446, type: "income",  desc: "Mama Bank",                                  amount: 1000000, cat: "Thu nhập", date: "2026-05-15" },
-  ],
-  debts: [
-    { id: 1778822737101, name: "Shopee Easy", amount: 371061, type: "owe",  note: "",                                           settled: false },
-    { id: 1778781331331, name: "Ngân Thuân",  amount: 1356000, type: "owe", note: "tiền du lịch Hạ Long còn thiếu",            settled: false },
-    { id: 1778781003635, name: "Phú Sen",     amount: 140000,  type: "owe", note: "Tiền ăn + nước trên Vịnh Hạ Long",         settled: false },
-    { id: 1778780911964, name: "Hân",         amount: 77000,   type: "lend", note: "50k phở hồ Gươm, 12k nước cam, 15k kem",  settled: false },
-  ],
-};
-
 const firebaseConfig = {
   apiKey:            "AIzaSyATjEaKR5cpIhWTLTzmdKIiMV0ZDPT07xI",
   authDomain:        "taichinhhiewu.firebaseapp.com",
@@ -4827,11 +4657,6 @@ const firebaseConfig = {
   messagingSenderId: "742826409088",
   appId:             "1:742826409088:web:b072bdc22a9acc0ec4fa65",
 };
-
-const DEFAULT_GOALS = [
-  { id: 1, emoji: "💻", color: "#0A84FF", name: "MacBook Air M4",       current: 3200000, target: 28000000, monthly: 500000 },
-  { id: 2, emoji: "🏖️", color: "#FF9500", name: "Đi Đà Lạt cuối năm", current: 1100000, target: 3500000,  monthly: 600000 },
-];
 
 const LOCAL_DATA_KEY = "fintrack-local-data-v1";
 const OWNER_EMAIL = "kudohieu1209@gmail.com";
@@ -5015,79 +4840,198 @@ function AuthGate({ theme, onTheme, lang, onLang }) {
   );
 }
 
-function seedData() {
-  return {
-    transactions: _SEED.transactions,
-    debts: _SEED.debts,
-    budgets: [],
-    goals: DEFAULT_GOALS,
-    notes: "",
-  };
-}
-
+// Ledger helpers: no React state, so the same rules can be tested offline.
 function blankData() {
-  return {
-    transactions: [],
-    debts: [],
-    budgets: [],
-    goals: [],
-    notes: "",
-  };
+  return { transactions: [], debts: [], budgets: [], goals: [], categories: [], quickTemplates: [], notes: "" };
 }
 
-const BACKUP_SNAPSHOT_KEY = "fintrack-local-backup-snapshot";
+function normalizeLedger(raw = {}) {
+  const result = blankData();
+  for (const field of Object.keys(result)) {
+    const value = raw[field];
+    if (value == null) continue;
+    if (field === "notes" ? typeof value !== "string" : !Array.isArray(value)) {
+      throw new Error("Invalid ledger field: " + field);
+    }
+    result[field] = value;
+  }
+  // Translate only legacy records, never auto-write migrations from a listener.
+  if (!result.categories.length) result.transactions = migrateCats(result.transactions).result;
+  return result;
+}
 
-function readLocalData(user, { allowLegacy = false } = {}) {
+function readLocalData(user) {
+  if (!user?.uid) return null;
   try {
     const raw = localStorage.getItem(localDataKey(user));
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.transactions) && parsed.transactions.length > 0) {
-        return parsed;
-      }
-      // If primary local is empty, check snapshot backup
-      const snapRaw = localStorage.getItem(`${BACKUP_SNAPSHOT_KEY}:${user?.uid || "anon"}`);
-      if (snapRaw) {
-        const snapParsed = JSON.parse(snapRaw);
-        if (snapParsed && Array.isArray(snapParsed.transactions) && snapParsed.transactions.length > 0) {
-          return snapParsed;
-        }
-      }
-      return parsed;
-    }
-
-    if (allowLegacy) {
-      const legacyRaw = localStorage.getItem(LOCAL_DATA_KEY);
-      return legacyRaw ? JSON.parse(legacyRaw) : null;
-    }
-    return null;
-  } catch (err) {
-    console.warn("Local data unavailable:", err);
+    return raw ? normalizeLedger(JSON.parse(raw)) : null;
+  } catch {
     return null;
   }
 }
 
+// The per-UID cache is a read-only fallback, not a pending-write queue.
+// In particular an empty transactions array is authoritative, not corruption.
 function saveLocalData(data, user) {
+  if (!user?.uid) return;
   try {
-    const rawPrev = localStorage.getItem(localDataKey(user));
-    if (rawPrev) {
-      try {
-        const prev = JSON.parse(rawPrev);
-        const prevCount = Array.isArray(prev?.transactions) ? prev.transactions.length : 0;
-        const curCount = Array.isArray(data?.transactions) ? data.transactions.length : 0;
-        // Keep previous state as snapshot if current save has fewer transactions
-        if (prevCount > 0 && curCount < prevCount) {
-          localStorage.setItem(`${BACKUP_SNAPSHOT_KEY}:${user?.uid || "anon"}`, rawPrev);
-        }
-      } catch (_) {}
-    }
     localStorage.setItem(localDataKey(user), JSON.stringify(data));
-    if (isOwnerUser(user)) {
-      localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(data));
-    }
-  } catch (err) {
-    console.warn("Local data save failed:", err);
+  } catch {
+    console.warn("Could not cache the confirmed ledger on this device.");
   }
+}
+
+function ledgerConflict() {
+  return new Error("ledger-conflict");
+}
+
+// Only apply rows changed by this action. Firestore retries with a fresh
+// document, so an unrelated edit or deletion on another device survives.
+function mergeLedgerRows(previous, desired, remote, key) {
+  const id = row => String(row[key]);
+  const index = rows => {
+    const byId = new Map();
+    for (const row of rows) {
+      if (row?.[key] == null || byId.has(id(row))) throw ledgerConflict();
+      byId.set(id(row), row);
+    }
+    return byId;
+  };
+  const before = index(previous), next = index(desired), latest = index(remote);
+  const changed = new Set();
+  for (const k of new Set([...before.keys(), ...next.keys()])) {
+    if (JSON.stringify(before.get(k)) === JSON.stringify(next.get(k))) continue;
+    if (JSON.stringify(before.get(k)) !== JSON.stringify(latest.get(k))) throw ledgerConflict();
+    changed.add(k);
+  }
+  const retained = remote.filter(row => !changed.has(id(row)) || next.has(id(row)))
+    .map(row => changed.has(id(row)) ? next.get(id(row)) : row);
+  const added = desired.filter(row => !before.has(id(row)));
+  return [...added, ...retained];
+}
+
+const LEDGER_ROW_KEYS = { transactions: "id", debts: "id", goals: "id", budgets: "cat" };
+
+function expectLedgerRow(field, key, original) {
+  return { expected: { row: { field, key, original } } };
+}
+
+// A listener can replace the React state while an editor is open. Check the
+// exact row shown at open (null for a new row), not the whole collection.
+function assertLedgerRow(data, { field, key, original }) {
+  const by = LEDGER_ROW_KEYS[field];
+  const matches = data[field].filter(r => String(r[by]) === String(key));
+  if (matches.length > 1 || JSON.stringify(matches[0] ?? null) !== JSON.stringify(original)) {
+    throw ledgerConflict();
+  }
+}
+
+function ledgerPatch(before, changes, remote) {
+  const patch = {};
+  const keys = LEDGER_ROW_KEYS;
+  // Category renames/removals cover all transactions and budgets. Reject a
+  // concurrent structural change rather than leaving dangling category names.
+  const guarded = changes.categories ? ["categories", "transactions", "budgets"]
+    : (changes.transactions || changes.budgets) ? ["categories"] : [];
+  for (const field of guarded) {
+    if (JSON.stringify(before[field]) !== JSON.stringify(remote[field])) throw ledgerConflict();
+  }
+  for (const [field, desired] of Object.entries(changes)) {
+    if (JSON.stringify(before[field]) === JSON.stringify(desired)) continue;
+    if (keys[field]) {
+      patch[field] = mergeLedgerRows(before[field], desired, remote[field], keys[field]);
+    } else {
+      // Notes and user-defined ordered lists are single editable values.
+      if (JSON.stringify(before[field]) !== JSON.stringify(remote[field])) throw ledgerConflict();
+      patch[field] = desired;
+    }
+  }
+  return patch;
+}
+
+async function writeLedger(session, before, changes, expected = {}) {
+  const { db, doc, active } = session;
+  return db.runTransaction(async tx => {
+    if (!active() || !session.writable) throw ledgerConflict();
+    const current = await tx.get(doc);
+    if (!active() || !session.writable || !current.exists) throw ledgerConflict();
+    const remote = normalizeLedger(current.data());
+    // Recheck on every Firestore retry, even when the desired value happens
+    // to equal a newer listener snapshot and the ordinary diff would be empty.
+    const { row, ...fields } = expected;
+    if (row) {
+      assertLedgerRow(before, row);
+      assertLedgerRow(remote, row);
+    }
+    for (const [field, original] of Object.entries(fields)) {
+      if (JSON.stringify(remote[field]) !== JSON.stringify(original)) throw ledgerConflict();
+    }
+    const patch = ledgerPatch({ ...before, ...fields }, changes, remote);
+    if (Object.keys(patch).length) tx.update(doc, patch);
+  });
+}
+
+// A blank document would permanently mask the old ledger after verification.
+function ownerNeedsVerification(user) {
+  return isOwnerUser(user) && user.emailVerified !== true;
+}
+
+// Only initialize a confirmed missing document. A concurrent first login may
+// already have created it by the time this transaction is retried.
+async function initializeLedger(session, user) {
+  const { db, doc, active } = session;
+  if (ownerNeedsVerification(user)) return;
+  return db.runTransaction(async tx => {
+    if (!active()) return;
+    const current = await tx.get(doc);
+    if (!active() || current.exists || ownerNeedsVerification(user)) return;
+    const legacy = isOwnerUser(user) && user.emailVerified === true
+      ? await tx.get(db.collection("fintrack").doc("hiewu")) : null;
+    if (!active() || ownerNeedsVerification(user)) return;
+    const initial = legacy?.exists ? normalizeLedger(legacy.data()) : blankData();
+    tx.set(doc, {
+      ...initial, ownerUid: user.uid, ownerEmail: user.email || "",
+      migratedFrom: legacy?.exists ? "fintrack/hiewu" : "blank",
+      ...(legacy ? { legacyChecked: true } : {}),
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+}
+
+// Recognize only the old, exact blank bootstrap shape. Never infer eligibility
+// from an empty transaction list, a normalized snapshot or a local cache.
+function isLegacyBlank(raw, user) {
+  if (!isOwnerUser(user) || !user.uid || raw?.ownerUid !== user.uid ||
+      normalizedEmail({ email: raw.ownerEmail }) !== normalizedEmail(user) ||
+      raw.migratedFrom !== "blank" || raw.createdAt == null) return false;
+  const fields = Object.keys(blankData());
+  const allowed = new Set([...fields, "ownerUid", "ownerEmail", "migratedFrom", "createdAt"]);
+  return Object.keys(raw).every(key => allowed.has(key)) && fields.every(key =>
+    key === "notes" ? raw[key] === "" : Array.isArray(raw[key]) && raw[key].length === 0
+  );
+}
+
+// Explicit Settings action only; a remote edit or account switch cancels it.
+async function importLegacyBlank(session, user) {
+  const { db, doc } = session;
+  const allowed = () => session.active() && session.writable && session.uid === user.uid &&
+    isOwnerUser(user) && user.emailVerified === true;
+  return db.runTransaction(async tx => {
+    if (!allowed()) throw ledgerConflict();
+    const current = await tx.get(doc);
+    if (!allowed() || !current.exists || !isLegacyBlank(current.data(), user)) throw ledgerConflict();
+    const legacy = await tx.get(db.collection("fintrack").doc("hiewu"));
+    if (!allowed()) throw ledgerConflict();
+    if (!legacy.exists) return false;
+    const data = normalizeLedger(legacy.data());
+    if (!Object.values(data).some(value => value.length)) return false;
+    tx.update(doc, { ...data, migratedFrom: "fintrack/hiewu", legacyChecked: true });
+    return true;
+  });
+}
+
+function newLedgerId() {
+  return globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random().toString(36).slice(2);
 }
 
 function localDateKey(dateLike = new Date()) {
@@ -5096,9 +5040,9 @@ function localDateKey(dateLike = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function debtSettlementTransaction(debt, paidDate = new Date(), idPrefix = "settle") {
+function debtSettlementTransaction(debt, paidDate = new Date()) {
   return {
-    id: `${idPrefix}-${debt.id}`,
+    id: `settle-${debt.id}`,
     debtId: debt.id,
     type: debt.type === "owe" ? "expense" : "income",
     desc: debt.type === "owe" ? `Trả nợ ${debt.name}` : `Thu nợ ${debt.name}`,
@@ -5109,25 +5053,14 @@ function debtSettlementTransaction(debt, paidDate = new Date(), idPrefix = "sett
 }
 
 function isDebtSettlementTransactionForDebt(t, debt) {
-  if (!t || !debt) return false;
-
-  const debtId = String(debt.id);
-  if (t.debtId != null && String(t.debtId) === debtId) return true;
-
-  const txId = String(t.id ?? "");
-  if (txId === `settle-${debtId}` || txId === `settle-backfill-${debtId}`) return true;
-
-  const expectedType = debt.type === "owe" ? "expense" : "income";
-  const expectedCat = debt.type === "owe" ? "Trả nợ" : "Thu nhập";
-  const expectedDesc = debt.type === "owe" ? `Trả nợ ${debt.name}` : `Thu nợ ${debt.name}`;
-  return (
-    t.type === expectedType &&
-    t.cat === expectedCat &&
-    String(t.desc || "").trim() === expectedDesc &&
-    (Number(t.amount) || 0) === (Number(debt.amount) || 0)
-  );
+  if (!t || debt?.id == null) return false;
+  if (t.debtId != null) return String(t.debtId) === String(debt.id);
+  // Only deterministic legacy settlement IDs are evidence of a link.
+  // An unrelated receipt can have exactly the same name, amount and date.
+  return t.id === `settle-${debt.id}` || t.id === `settle-backfill-${debt.id}`;
 }
 
+// End ledger helpers.
 function getMonthlyBalance(transactions, viewYear, viewMonth) {
   const monthStart = new Date(viewYear, viewMonth, 1);
   const nextMonthStart = new Date(viewYear, viewMonth + 1, 1);
@@ -5161,18 +5094,82 @@ function getMonthlyBalance(transactions, viewYear, viewMonth) {
   };
 }
 
+function LegacyLedgerPrompt({ user, session, missing, onRetry }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const verify = ownerNeedsVerification(user);
+  const run = async action => {
+    if (busy || !session?.active()) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      if (action === "send") {
+        await user.sendEmailVerification();
+        setMessage(t("Đã gửi liên kết. Hãy mở email rồi kiểm tra lại.", "Open the link in your email, then check again."));
+      } else if (action === "retry") {
+        // Firebase can mutate the same User object without another sign-in.
+        await user.reload();
+        if (!session.active()) return;
+        if (ownerNeedsVerification(user)) {
+          setMessage(t("Email chưa được xác minh.", "Email not yet verified."));
+          return;
+        }
+        await user.getIdToken(true);
+        if (session.active()) onRetry();
+      } else if (action === "import" && confirmed) {
+        const copied = await importLegacyBlank(session, user);
+        if (!copied) setMessage(t("Không có dữ liệu cũ để nhập.", "There is no previous data to import."));
+      }
+    } catch {
+      setMessage(t("Chưa hoàn tất. Hãy kiểm tra kết nối và thử lại.", "Could not complete this step. Check your connection and retry."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className={missing ? "auth-card" : "card"} style={missing ? undefined : { margin: 16, padding: 16 }}>
+      <div className="auth-form">
+        <strong>{t("Dữ liệu tài chính cũ", "Previous financial data")}</strong>
+        {verify ? (
+          <>
+            <p>{t("Xác minh email để FinTrack kiểm tra sổ cũ trước khi nhập dữ liệu.", "Verify your email so FinTrack can check your previous ledger before importing data.")}</p>
+            <button className="btn auth-submit" disabled={busy} onClick={() => run("send")}>{t("Gửi email xác minh", "Send verification email")}</button>
+            <button className="btn btn-secondary auth-submit" disabled={busy} onClick={() => run("retry")}>{t("Kiểm tra lại", "Check again")}</button>
+          </>
+        ) : missing ? (
+          <>
+            <p>{t("Chưa đọc được sổ cũ. FinTrack chưa tạo sổ mới.", "Could not check the previous ledger. No new ledger has been created.")}</p>
+            <button className="btn auth-submit" disabled={busy} onClick={() => run("retry")}>{t("Thử lại", "Retry")}</button>
+          </>
+        ) : (
+          <>
+            <label>
+              <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />{" "}
+              {t("Tôi muốn sao chép dữ liệu từ sổ cũ vào sổ trống này. Sổ cũ sẽ được giữ nguyên.", "Copy my previous data into this empty ledger. The original will be kept intact.")}
+            </label>
+            <button className="btn auth-submit" disabled={busy || !confirmed} onClick={() => run("import")}>{t("Nhập sổ cũ", "Import previous ledger")}</button>
+          </>
+        )}
+        {message && <p role="status">{message}</p>}
+        {missing && <button type="button" className="btn btn-secondary" onClick={appSignOut}>{t("Đăng xuất", "Log out")}</button>}
+      </div>
+    </section>
+  );
+}
+
 function App() {
-  const [allTransactions, setAllTransactions] = useState([]);
-  const [debts, setDebts]       = useState([]);
-  const [budgets, setBudgets]   = useState([]);
-  const [goals, setGoals]       = useState([]);
-  const [notes, setNotes]       = useState("");
-  const [loaded, setLoaded]     = useState(false);
+  const [ledger, setLedger] = useState(blankData);
+  const { transactions: allTransactions, debts, budgets, goals, notes, quickTemplates } = ledger;
+  const [loadedUid, setLoadedUid] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState(null);
-  // Where the currently shown data came from: "remote" (live Firestore),
-  // "local" (cached backup), or "seed" (built-in sample — DB unreachable).
-  const [dataSource, setDataSource] = useState("remote");
+  const [legacyPrompt, setLegacyPrompt] = useState(null);
+  const [legacyRetry, setLegacyRetry] = useState(0);
+  const ledgerSession = useRef(null);
+  const [dataSource, setDataSource] = useState("local");
+  const [writeError, setWriteError] = useState("");
   const [page, setPage]         = useState("overview");
   const [theme, setTheme]       = useState(() => localStorage.getItem("hieu-theme") || "light");
   const [lang, setLang]         = useState(() => localStorage.getItem("hieu-lang") || "vi");
@@ -5213,333 +5210,262 @@ function App() {
     const auth = firebase.auth();
     auth.languageCode = lang === "vi" ? "vi" : "en";
     return auth.onAuthStateChanged(user => {
+      if (ledgerSession.current?.uid !== user?.uid) {
+        ledgerSession.current = null;
+        setLegacyPrompt(null);
+        setLoadedUid(null);
+        setLedger(blankData());
+        setPage("overview");
+        setWriteError("");
+      }
       setAuthUser(user);
       setAuthReady(true);
-      if (!user) {
-        window._fsDoc = null;
-        setLoaded(false);
-      }
     });
   }, [lang]);
 
   useEffect(() => {
     if (!authReady || !authUser) return undefined;
-    setLoaded(false);
-    // persistLocal: only cache to localStorage when the data is trustworthy
-    // (live remote data, or the user's own local backup). Never overwrite the
-    // local backup with built-in seed data — that would destroy the only
-    // surviving copy if the database is temporarily unreachable.
-    const hydrate = (data = {}, { persistLocal = true } = {}) => {
+    const user = authUser;
+    const db = firebase.firestore();
+    const doc = db.collection("fintrackUsers").doc(user.uid);
+    const active = () => ledgerSession.current === session && firebase.auth().currentUser?.uid === user.uid;
+    const session = { db, doc, uid: user.uid, active, writable: false };
+    ledgerSession.current = session;
+    let initializing = false;
+    let seenDocument = false;
+
+    const display = (data, live, raw) => {
+      if (!active()) return;
+      setLegacyPrompt(live && isLegacyBlank(raw, user) ? "recover" : null);
+      session.writable = live;
       setCategories(data.categories);
       setCatsVersion(v => v + 1);
-      const { result, changed } = migrateCats(data.transactions || []);
-      const dbts = data.debts   || [];
-      const bdgs = data.budgets || [];
-      const gls  = data.goals   || DEFAULT_GOALS;
-      const nts  = data.notes   || "";
-      const openDebtSettlements = result.filter(t =>
-        dbts.some(debt => !debt.settled && isDebtSettlementTransactionForDebt(t, debt))
-      );
-      const cleanedResult = openDebtSettlements.length
-        ? result.filter(t => !dbts.some(debt => !debt.settled && isDebtSettlementTransactionForDebt(t, debt)))
-        : result;
-      const missingSettlementTxs = dbts
-        .filter(debt => debt.settled && debt.paidDate && !cleanedResult.some(t => isDebtSettlementTransactionForDebt(t, debt)))
-        .map(debt => debtSettlementTransaction(debt, debt.paidDate, "settle-backfill"));
-      const txns = missingSettlementTxs.length ? [...missingSettlementTxs, ...cleanedResult] : cleanedResult;
-      setAllTransactions(txns);
-      setDebts(dbts);
-      setBudgets(bdgs);
-      setGoals(gls);
-      setNotes(nts);
-      setLoaded(true);
-      if (persistLocal) {
-        saveLocalData({ categories: Object.values(CATEGORIES), transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes: nts }, authUser);
+      setLedger(data);
+      setDataSource(live ? "remote" : "local");
+      setLoadedUid(user.uid);
+      if (live) {
+        saveLocalData(data, user);
+        setWriteError(error => error === "offline" ? "" : error);
       }
-      return { txns, dbts, bdgs, gls, nts, changed, missingSettlementTxs, openDebtSettlements };
     };
 
-    getFirebaseApp();
-    const db = firebase.firestore();
-    window._fsDoc = db.collection("fintrackUsers").doc(authUser.uid);
-
-    const unsub = window._fsDoc.onSnapshot(async snap => {
-      if (snap.exists) {
-        setDataSource("remote");
-        const remoteData = snap.data() || {};
-        let needCloudHeal = false;
-
-        // Auto-heal protection: if local backup has transactions missing from cloud, merge them
-        const local = readLocalData(authUser, { allowLegacy: isOwnerUser(authUser) });
-        const localTxns = Array.isArray(local?.transactions) ? local.transactions : [];
-        const remoteTxns = Array.isArray(remoteData.transactions) ? remoteData.transactions : [];
-
-        if (localTxns.length > 0) {
-          const remoteIds = new Set(remoteTxns.map(t => String(t.id)));
-          const localExtra = localTxns.filter(t => t.id && !remoteIds.has(String(t.id)));
-          if (localExtra.length > 0) {
-            console.warn(`[FinTrack AutoHeal] Found ${localExtra.length} transactions in local backup not in cloud. Merging...`);
-            remoteData.transactions = [...remoteTxns, ...localExtra];
-            needCloudHeal = true;
-          }
-        }
-
-        // Owner legacy recovery: if owner account ever has 0 transactions, check fintrack/hiewu
-        if (isOwnerUser(authUser) && (!remoteData.transactions || remoteData.transactions.length === 0)) {
-          const legacySnap = await db.collection("fintrack").doc("hiewu").get().catch(() => null);
-          if (legacySnap?.exists && Array.isArray(legacySnap.data()?.transactions) && legacySnap.data().transactions.length > 0) {
-            console.warn("[FinTrack AutoHeal] Restoring owner legacy transactions from fintrack/hiewu...");
-            const legData = legacySnap.data();
-            remoteData.transactions = legData.transactions || [];
-            remoteData.debts = legData.debts || remoteData.debts || [];
-            remoteData.budgets = legData.budgets || remoteData.budgets || [];
-            remoteData.categories = legData.categories || remoteData.categories;
-            remoteData.notes = legData.notes || remoteData.notes || "";
-            needCloudHeal = true;
-          }
-        }
-
-        const { txns, dbts, bdgs, gls, nts, changed, missingSettlementTxs, openDebtSettlements } = hydrate(remoteData);
-        if (needCloudHeal || changed || missingSettlementTxs.length || openDebtSettlements.length) {
-          window._fsDoc.set({ transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes: nts }, { merge: true });
-        }
-      } else {
-        // Only the owner account may migrate the old shared document or old
-        // browser cache. Other accounts start with a private blank document.
-        const canMigrateLegacy = isOwnerUser(authUser);
-        const legacySnap = canMigrateLegacy
-          ? await db.collection("fintrack").doc("hiewu").get().catch(err => {
-              console.warn("Legacy data migration skipped:", err);
-              return null;
-            })
-          : null;
-        const local = readLocalData(authUser, { allowLegacy: canMigrateLegacy });
-
-        // If owner and NEITHER legacy nor local is available (e.g. temporary offline/permission issue on new device),
-        // DO NOT write a permanent "blank" document to Firestore!
-        if (canMigrateLegacy && !legacySnap?.exists && (!local || !local.transactions || local.transactions.length === 0)) {
-          console.warn("[FinTrack] Postponing empty document creation for owner because legacy source could not be verified.");
-          const fallback = blankData();
-          setDataSource("local");
-          hydrate(fallback, { persistLocal: false });
-          return;
-        }
-
-        const fallback = legacySnap?.exists ? legacySnap.data() : local || blankData();
-        setDataSource(legacySnap?.exists ? "remote" : local ? "local" : "remote");
-        const { txns, dbts, bdgs, gls, nts } = hydrate(fallback, { persistLocal: legacySnap?.exists || !!local });
-        window._fsDoc.set({
-          categories: Object.values(CATEGORIES),
-          transactions: txns,
-          debts: dbts,
-          budgets: bdgs,
-          goals: gls,
-          notes: nts,
-          ownerUid: authUser.uid,
-          ownerEmail: authUser.email || "",
-          migratedFrom: legacySnap?.exists ? "fintrack/hiewu" : local ? "localStorage" : "blank",
-          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
+    const fallback = () => display(readLocalData(user) || blankData(), false);
+    const unsub = doc.onSnapshot({ includeMetadataChanges: true }, async snap => {
+      if (!active() || snap.metadata?.hasPendingWrites) return;
+      if (snap.metadata?.fromCache) {
+        fallback();
+        return;
       }
-    }, err => {
-      // Database unreachable (often: Firestore security rules expired/blocked).
-      // Show the last good local copy if we have one, otherwise the sample —
-      // but NEVER write seed over the local backup or to Firestore here.
-      console.error("Firebase error:", err);
-      const local = readLocalData(authUser, { allowLegacy: isOwnerUser(authUser) });
-      const fallback = local || (isOwnerUser(authUser) ? seedData() : blankData());
-      setDataSource(local ? "local" : "seed");
-      hydrate(fallback, { persistLocal: false });
-    });
+      if (snap.exists) {
+        seenDocument = true;
+        try {
+          const raw = snap.data();
+          display(normalizeLedger(raw), true, raw);
+        } catch {
+          fallback();
+        }
+        return;
+      }
+      session.writable = false;
+      // Do not recreate a removed document from an old cache or legacy copy.
+      if (seenDocument || readLocalData(user)) {
+        fallback();
+        return;
+      }
+      if (ownerNeedsVerification(user)) {
+        setLegacyPrompt("missing");
+        return;
+      }
+      if (initializing) return;
+      initializing = true;
+      try {
+        await initializeLedger(session, user);
+      } catch {
+        if (active() && !seenDocument) {
+          if (isOwnerUser(user)) setLegacyPrompt("missing");
+          else fallback();
+        }
+      } finally {
+        initializing = false;
+      }
+    }, fallback);
+    return () => {
+      if (ledgerSession.current === session) ledgerSession.current = null;
+      unsub();
+    };
+  }, [authReady, authUser?.uid, authUser?.email, authUser?.emailVerified, legacyRetry]);
 
-    return () => unsub();
-  }, [authReady, authUser?.uid, authUser?.email]);
-
-  const persist = useCallback((txns, dbts, bdgs, gls) => {
-    // While showing built-in sample data (database unreachable), do not write
-    // anything: persisting here would overwrite the real local backup — and
-    // the real remote data once the connection returns — with sample data.
-    if (dataSource === "seed") return;
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({ transactions: txns, debts: dbts, budgets: bdgs, goals: gls }, { merge: true }).catch(console.error);
+  // Never label unacknowledged edits as synced or turn a stale cache into
+  // a replacement document. The listener alone updates the visible ledger.
+  const session = ledgerSession.current;
+  const commitLedger = useCallback(async (changes, { expected } = {}) => {
+    if (!session?.active() || session.uid !== authUser?.uid) return false;
+    if (!session.writable || dataSource !== "remote") {
+      setWriteError("offline");
+      return false;
     }
-  }, [notes, dataSource, authUser?.uid]);
+    setWriteError("");
+    try {
+      await writeLedger(session, ledger, changes, expected);
+      return session.active();
+    } catch (error) {
+      if (session.active()) setWriteError(error.message === "ledger-conflict" ? "conflict" : "failed");
+      return false;
+    }
+  }, [ledger, session, authUser?.uid, dataSource]);
 
   // ── Transaction CRUD ──
-  const addTransaction = useCallback((tx) => {
-    const next = [{ ...tx, id: Date.now() }, ...allTransactions];
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const addTransaction = useCallback(tx => {
+    return commitLedger({ transactions: [{ ...tx, id: newLedgerId() }, ...allTransactions] });
+  }, [allTransactions, commitLedger]);
 
-  const updateTransaction = useCallback((id, patch) => {
-    const next = allTransactions.map(t => (
+  const canEditTransaction = useCallback(id => {
+    const tx = allTransactions.find(t => t.id === id);
+    if (debts.some(d => isDebtSettlementTransactionForDebt(tx, d))) {
+      setWriteError("debt");
+      return false;
+    }
+    if (!tx) setWriteError("conflict");
+    return !!tx;
+  }, [allTransactions, debts]);
+
+  const updateTransaction = useCallback((id, patch, original) => {
+    if (!canEditTransaction(id)) return false;
+    const transactions = allTransactions.map(t => (
       t.id === id ? { ...t, ...patch, amount: Number(patch.amount) || t.amount } : t
     ));
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ transactions }, expectLedgerRow("transactions", id, original));
+  }, [allTransactions, canEditTransaction, commitLedger]);
 
-  const deleteTransaction = useCallback((id) => {
-    const next = allTransactions.filter(t => t.id !== id);
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteTransaction = useCallback((id, original) => {
+    if (!canEditTransaction(id)) return false;
+    return commitLedger({ transactions: allTransactions.filter(t => t.id !== id) },
+      expectLedgerRow("transactions", id, original));
+  }, [allTransactions, canEditTransaction, commitLedger]);
 
-  // ── Debt CRUD ──
-  const addDebt = useCallback((debt) => {
-    const next = [...debts, { ...debt, id: Date.now() }];
-    setDebts(next);
-    persist(allTransactions, next, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  // ── Debt CRUD: the debt and its posting always commit together. ──
+  const addDebt = useCallback(debt => {
+    return commitLedger({ debts: [...debts, { ...debt, id: newLedgerId() }] });
+  }, [debts, commitLedger]);
 
-  const deleteDebt = useCallback((id) => {
+  const deleteDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
-    const next = debts.filter(d => d.id !== id);
-    const nextTransactions = debt
-      ? allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt))
-      : allTransactions.filter(t => t.debtId !== id);
-    setDebts(next);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, next, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    if (!debt) { setWriteError("conflict"); return false; }
+    return commitLedger({
+      debts: debts.filter(d => d.id !== id),
+      transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
+    }, expectLedgerRow("debts", id, original ?? debt));
+  }, [allTransactions, debts, commitLedger]);
 
-  const updateDebt = useCallback((id, patch) => {
+  const updateDebt = useCallback((id, patch, original) => {
     const current = debts.find(d => d.id === id);
-    if (!current) return;
-
+    if (!current) { setWriteError("conflict"); return false; }
     const updated = { ...current, ...patch, amount: Number(patch.amount) || current.amount };
-    const nextDebts = debts.map(d => d.id === id ? updated : d);
-    const nextTransactions = allTransactions.map(t => (
-      t.debtId === id
-        ? {
-            ...t,
-            type: updated.type === "owe" ? "expense" : "income",
-            desc: updated.type === "owe" ? `Trả nợ ${updated.name}` : `Thu nợ ${updated.name}`,
-            amount: updated.amount,
-            cat: updated.type === "owe" ? "Trả nợ" : "Thu nhập",
-          }
-        : t
-    ));
+    const transactions = allTransactions.map(t => isDebtSettlementTransactionForDebt(t, current)
+      ? { ...t, ...debtSettlementTransaction(updated), id: t.id, date: t.date || localDateKey(updated.paidDate) }
+      : t);
+    return commitLedger({ debts: debts.map(d => d.id === id ? updated : d), transactions },
+      expectLedgerRow("debts", id, original));
+  }, [allTransactions, debts, commitLedger]);
 
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
-
-  const reopenDebt = useCallback((id) => {
+  const reopenDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
-    if (!debt) return;
+    if (!debt?.settled) return false;
+    return commitLedger({
+      debts: debts.map(d => d.id === id ? { ...d, settled: false, paidDate: null } : d),
+      transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
+    }, expectLedgerRow("debts", id, original ?? debt));
+  }, [allTransactions, debts, commitLedger]);
 
-    const nextDebts = debts.map(d => (
-      d.id === id ? { ...d, settled: false, paidDate: null } : d
-    ));
-    const nextTransactions = allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt));
-
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
-
-  const settleDebt = useCallback((id) => {
+  const settleDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
-    if (!debt || debt.settled) return;
-
+    if (!debt || debt.settled) return false;
     const now = new Date();
-    const settlementTx = debtSettlementTransaction(debt, now);
-    const nextDebts = debts.map(d => d.id === id ? { ...d, settled: true, paidDate: now.toISOString() } : d);
-    const nextTransactions = allTransactions.some(t => isDebtSettlementTransactionForDebt(t, debt))
-      ? allTransactions
-      : [settlementTx, ...allTransactions];
-
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    const posted = allTransactions.some(t => isDebtSettlementTransactionForDebt(t, debt));
+    return commitLedger({
+      debts: debts.map(d => d.id === id ? { ...d, settled: true, paidDate: now.toISOString() } : d),
+      transactions: posted ? allTransactions : [debtSettlementTransaction(debt, now), ...allTransactions],
+    }, expectLedgerRow("debts", id, original ?? debt));
+  }, [allTransactions, debts, commitLedger]);
 
   // ── Budget CRUD ──
-  const saveBudget = useCallback((cat, cap) => {
-    const exists = budgets.some(b => b.cat === cat);
-    const next = exists
+  const saveBudget = useCallback((cat, cap, original = null) => {
+    const next = budgets.some(b => b.cat === cat)
       ? budgets.map(b => b.cat === cat ? { ...b, cap } : b)
       : [...budgets, { cat, cap }];
-    setBudgets(next);
-    persist(allTransactions, debts, next, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ budgets: next }, expectLedgerRow("budgets", cat, original));
+  }, [budgets, commitLedger]);
 
-  const deleteBudget = useCallback((cat) => {
-    const next = budgets.filter(b => b.cat !== cat);
-    setBudgets(next);
-    persist(allTransactions, debts, next, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteBudget = useCallback((cat, original) => {
+    return commitLedger({ budgets: budgets.filter(b => b.cat !== cat) },
+      expectLedgerRow("budgets", cat, original));
+  }, [budgets, commitLedger]);
 
   // ── Goal CRUD ──
-  const saveGoal = useCallback((goal) => {
-    const exists = goals.some(g => g.id === goal.id);
-    const next = exists
+  const saveGoal = useCallback((goal, original = null) => {
+    const next = goals.some(g => g.id === goal.id)
       ? goals.map(g => g.id === goal.id ? goal : g)
       : [...goals, goal];
-    setGoals(next);
-    persist(allTransactions, debts, budgets, next);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ goals: next }, expectLedgerRow("goals", goal.id, original));
+  }, [goals, commitLedger]);
 
-  const deleteGoal = useCallback((id) => {
-    const next = goals.filter(g => g.id !== id);
-    setGoals(next);
-    persist(allTransactions, debts, budgets, next);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteGoal = useCallback((id, original) => {
+    return commitLedger({ goals: goals.filter(g => g.id !== id) }, expectLedgerRow("goals", id, original));
+  }, [goals, commitLedger]);
 
   // ── Category management ──
   // Applies the new list, renames categories on existing transactions/budgets,
   // and reassigns transactions of deleted categories to "Khác".
-  const saveCategories = useCallback((nextList, renames = {}, removed = []) => {
-    if (dataSource === "seed") return;
-    const removedSet = new Set(removed);
-    const mapCat = (catName) => {
-      if (renames[catName]) return renames[catName];
-      if (removedSet.has(catName)) return "Khác";
-      return catName;
+  const saveCategories = useCallback((nextList, renames, removed, original, originalTemplates) => {
+    // Empty persisted categories mean built-in defaults. Never infer deletes
+    // from the live, mutable CATEGORIES map while an older modal is open.
+    const initial = original.length ? original : Object.values(DEFAULT_CATEGORIES);
+    const names = new Set(initial.map(c => c.name));
+    const removedSet = new Set(removed.filter(name => names.has(name)));
+    const mapCat = name => {
+      if (!names.has(name)) return name;
+      if (Object.prototype.hasOwnProperty.call(renames, name)) return renames[name];
+      return removedSet.has(name) ? "Khác" : name;
     };
-
-    const needsMigration = Object.keys(renames).length > 0 || removedSet.size > 0;
-    const nextTransactions = needsMigration
-      ? allTransactions.map(t => {
-          if (!t.cat || t.cat === "Thu nhập") return t;
-          const mapped = mapCat(t.cat);
-          return mapped === t.cat ? t : { ...t, cat: mapped };
-        })
-      : allTransactions;
-
-    const nextBudgets = [];
-    budgets.forEach(b => {
-      if (removedSet.has(b.cat)) return;
-      const cat = renames[b.cat] || b.cat;
-      if (!nextBudgets.some(x => x.cat === cat)) nextBudgets.push({ ...b, cat });
+    const nextTransactions = allTransactions.map(t => {
+      if (!t.cat || t.cat === "Thu nhập") return t;
+      const cat = mapCat(t.cat);
+      return cat === t.cat ? t : { ...t, cat };
     });
-
-    setCategories(nextList);
-    setCatsVersion(v => v + 1);
-    setAllTransactions(nextTransactions);
-    setBudgets(nextBudgets);
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: nextTransactions, debts, budgets: nextBudgets, goals, notes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({
-        categories: Object.values(CATEGORIES),
-        transactions: nextTransactions,
-        budgets: nextBudgets,
-      }, { merge: true }).catch(console.error);
+    const nextBudgets = budgets
+      .filter(b => !removedSet.has(b.cat))
+      .map(b => ({ ...b, cat: mapCat(b.cat) }));
+    if (new Set(nextList.map(c => c.name)).size !== nextList.length ||
+        new Set(nextBudgets.map(b => b.cat)).size !== nextBudgets.length) {
+      setWriteError("conflict");
+      return false;
     }
-  }, [allTransactions, budgets, debts, goals, notes, dataSource, authUser?.uid]);
-
-  const saveNotes = useCallback((nextNotes) => {
-    setNotes(nextNotes);
-    if (dataSource === "seed") return;
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: allTransactions, debts, budgets, goals, notes: nextNotes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({ notes: nextNotes }, { merge: true }).catch(console.error);
+    const changes = { categories: nextList, transactions: nextTransactions, budgets: nextBudgets };
+    const expected = { categories: original };
+    // The ordered template list is edited as a single value. A rename must
+    // not leave a dangling reference or replace a newer list from another tab.
+    if (removedSet.size || Object.keys(renames).length) {
+      expected.quickTemplates = originalTemplates;
+      changes.quickTemplates = originalTemplates.map(tpl => {
+        if (!tpl?.cat || tpl.type === "income") return tpl;
+        const cat = mapCat(tpl.cat);
+        return cat === tpl.cat ? tpl : { ...tpl, cat };
+      });
     }
-  }, [allTransactions, debts, budgets, goals, dataSource, authUser?.uid]);
+    return commitLedger(changes, { expected });
+  }, [allTransactions, budgets, commitLedger]);
+
+  const noteProps = useNoteDraft({
+    uid: authUser?.uid,
+    loaded: !!authUser?.uid && loadedUid === authUser.uid,
+    source: dataSource,
+    notes,
+    commit: commitLedger,
+  });
+  const saveQuickTemplates = useCallback(
+    (next, original, originalCategories) => commitLedger({ quickTemplates: next },
+      { expected: { quickTemplates: original, categories: originalCategories } }), [commitLedger]
+  );
 
   // Filter transactions for viewed month
   const monthTransactions = useMemo(() => {
@@ -5559,7 +5485,20 @@ function App() {
       <AuthGate theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} />
     </LangContext.Provider>
   );
-  if (!loaded) return <AppSkeleton />;
+  const legacyActions = legacyPrompt && isOwnerUser(authUser) && (
+    <LegacyLedgerPrompt key={authUser.uid + legacyPrompt} user={authUser} session={session}
+      missing={legacyPrompt === "missing"} onRetry={() => {
+        setLegacyPrompt(null);
+        setLoadedUid(null);
+        setLegacyRetry(n => n + 1);
+      }} />
+  );
+  if (legacyPrompt === "missing" && legacyActions) return (
+    <LangContext.Provider value={lang}>
+      <div className="auth-page">{legacyActions}</div>
+    </LangContext.Provider>
+  );
+  if (loadedUid !== authUser.uid) return <AppSkeleton />;
 
   const t = (vi, en) => {
     if (lang === "en") return en;
@@ -5579,7 +5518,9 @@ function App() {
     debts,
     budgets,
     goals,
-    notes,
+    ...noteProps,
+    quickTemplates,
+    onSaveQuickTemplates: saveQuickTemplates,
     viewMonth,
     viewYear,
     monthLabel,
@@ -5599,7 +5540,7 @@ function App() {
     onDeleteBudget:      deleteBudget,
     onSaveGoal:          saveGoal,
     onDeleteGoal:        deleteGoal,
-    onSaveNotes:         saveNotes,
+    categories:          ledger.categories,
     onSaveCategories:    saveCategories,
     onNavigate:          setPage,
     theme,
@@ -5630,19 +5571,20 @@ function App() {
         isAdmin={isOwner}
       />
       <main className="main">
-        {dataSource !== "remote" && (
+        {page === "settings" && !noteProps.notes && legacyActions}
+        {(dataSource !== "remote" || writeError) && (
           <div className="data-warning" role="alert">
             <Icons.bell size={15} />
             <span>
-              {dataSource === "seed"
-                ? t(
-                    "Chưa kết nối được cơ sở dữ liệu — đang hiển thị dữ liệu mẫu. ĐỪNG thêm/sửa giao dịch lúc này. Dữ liệu thật của bạn vẫn an toàn trên server; kiểm tra kết nối/Firestore rồi tải lại.",
-                    "Couldn't connect to the database — showing sample data. DON'T add/edit transactions right now. Your real data is still safe on the server; check the connection/Firestore and reload."
-                  )
-                : t(
-                    "Chưa kết nối được cơ sở dữ liệu — đang hiển thị bản sao lưu cục bộ. Thay đổi sẽ không được đồng bộ cho tới khi kết nối lại.",
-                    "Couldn't connect to the database — showing a local backup. Changes won't sync until the connection is restored."
-                  )}
+              {dataSource !== "remote" || writeError === "offline"
+                ? t("Chưa xác nhận được dữ liệu máy chủ. Bạn có thể xem bản cục bộ và viết bản nháp ghi chú. Không thể đồng bộ giao dịch khi mất kết nối.",
+                    "Cannot confirm server data. You can view the local copy and draft notes. Transactions cannot sync while offline.")
+                : writeError === "conflict"
+                ? t("Dữ liệu đã thay đổi. Chưa lưu thao tác này, hãy kiểm tra rồi thử lại.",
+                    "The ledger changed. This edit was not saved. Review and try again.")
+                : writeError === "debt"
+                ? t("Hãy sửa hoặc mở lại khoản này trong Sổ ghi nợ.", "Edit or reopen this payment in the debt ledger.")
+                : t("Không lưu được thay đổi. Hãy kiểm tra kết nối và thử lại.", "Could not save the change. Check your connection and retry.")}
             </span>
           </div>
         )}
@@ -5660,7 +5602,9 @@ function App() {
             onLang={setLang}
           />
         )}
-        <PageEl key={page} {...pageProps} />
+        <div style={{ display: "contents" }} inert={dataSource !== "remote" && page !== "settings" && page !== "notes" ? "" : undefined}>
+          <PageEl key={authUser.uid + ":" + page} {...pageProps} />
+        </div>
       </main>
       <BottomNav activePage={page} onChange={setPage} debts={debts} lang={lang} />
     </div>
@@ -5702,6 +5646,7 @@ function BottomNav({ activePage, onChange, debts = [], lang = "vi" }) {
 }
 
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
 </script>
 </body>
 </html>

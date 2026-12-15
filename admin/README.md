@@ -69,8 +69,8 @@ cd admin && node users.mjs list
 
 | Lệnh | Tác dụng |
 |------|----------|
-| `list` | Liệt kê mọi user: email, uid, role, trạng thái, có dữ liệu chưa |
-| `get <uid\|email>` | Xem chi tiết 1 user (kèm tóm tắt dữ liệu Firestore) |
+| `list` | Liệt kê mọi user: email, UID, role, trạng thái |
+| `get <uid\|email>` | Xem thông tin xác thực của 1 tài khoản (không đọc dữ liệu tài chính) |
 | `disable <uid\|email>` | Khoá đăng nhập 1 tài khoản |
 | `enable <uid\|email>` | Mở lại đăng nhập |
 | `delete <uid\|email>` | Xoá tài khoản Auth (`--with-data` để xoá luôn dữ liệu Firestore) |
@@ -103,6 +103,6 @@ cd admin && node users.mjs list
 
 ## Ghi chú
 
-- **Role / custom claims:** sau khi `set-role`, user phải **đăng xuất rồi đăng nhập lại** thì claim mới có hiệu lực. Hiện app nhận diện chủ sở hữu bằng email (`OWNER_EMAIL` trong `index.html`); custom claim là nền tảng để sau này phân quyền linh hoạt hơn nếu cần.
+- **Role / custom claims:** sau khi `set-role`, user phải **đăng xuất rồi đăng nhập lại** thì claim mới có hiệu lực. Hiện app nhận diện chủ sở hữu bằng email (`OWNER_EMAIL` trong `index.html`); custom claim không cấp quyền đọc tài chính của tài khoản khác.
 - **Không liệt kê được mật khẩu:** Firebase không bao giờ cho đọc mật khẩu (đã băm). Chỉ có thể tạo link reset.
 - **Xoá tài khoản ≠ xoá dữ liệu:** mặc định `delete` chỉ xoá tài khoản Auth, dữ liệu Firestore vẫn giữ lại (phòng khi cần khôi phục). Thêm `--with-data` nếu muốn xoá sạch.

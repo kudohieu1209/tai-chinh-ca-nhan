@@ -16,6 +16,12 @@ Các file cần ở root để app chạy:
 - `style.css`: toàn bộ giao diện
 - `data.js`: categories, formatters, helpers
 
+## Đồng bộ và kiểm thử
+
+- Giao dịch, nợ, ngân sách và mục tiêu chỉ ghi khi có kết nối được xác nhận. Thiết bị mất mạng có thể xem bản sao đã xác nhận và viết bản nháp ghi chú riêng theo tài khoản, nhưng bản sao không tự ghi đè dữ liệu máy chủ.
+- Nếu hai thiết bị sửa cùng bản ghi, FinTrack từ chối lưu từ biểu mẫu cũ. So lại dữ liệu trên máy chủ trước khi làm lại thay đổi. Với ghi chú, ứng dụng giữ bản nháp và cho bạn chọn bản nào sẽ giữ khi cả hai thiết bị đã sửa. Không tự ghép giao dịch đã xóa hoặc bút toán cũ không xác định rõ thuộc khoản nợ nào.
+- `npm test` chạy các kiểm thử nghiệp vụ bằng dữ liệu giả, không gọi Firebase. `npm run build` tạo các bản HTML cho web và Capacitor.
+
 ## Phát triển
 
 Sửa code trong `src/` (JSX module hóa theo từng page/component), sau đó chạy `npm run build` để ghép lại thành `index.html`.
@@ -40,7 +46,7 @@ src/
 ```text
 FinTrack/
 ├── index.template.html     # HTML shell với placeholder {{JSX}}
-├── index.html              # BUILD OUTPUT (gitignored)
+├── index.html              # BUILD OUTPUT (tracked for GitHub Pages)
 ├── style.css               # Toàn bộ CSS
 ├── data.js                 # Categories, formatters, helpers
 ├── build.js                # Ghép src/ → index.html + copy ra www/
@@ -72,6 +78,7 @@ npx cap open android    # Mở Android Studio để build
 
 ## Ghi chú
 
-- Không commit `index.html`, `www/`, `scripts/` — đã có trong `.gitignore`.
+- Build lại các bản HTML đang được theo dõi trước khi mở PR. Bản web hiện tải các thư viện từ CDN; không bảo đảm mở ứng dụng mới khi mất mạng.
+- Firestore Rules nằm trong `firestore.rules`; xem [hướng dẫn kiểm tra và áp dụng](docs/FIRESTORE_RULES.md). Deploy web không tự áp dụng rules.
 - `google-services.json` chỉ cần ở `android/app/`.
 - `index.html` được tạo từ `index.template.html` + `src/*.jsx` + `src/zh.js`.

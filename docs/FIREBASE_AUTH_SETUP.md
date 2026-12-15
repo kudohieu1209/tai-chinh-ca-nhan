@@ -1,60 +1,18 @@
 # Firebase Auth setup
 
-FinTrack now uses Firebase Authentication and stores each user's data in:
+FinTrack uses Firebase Authentication. Each user's ledger is stored at `fintrackUsers/{uid}`.
 
-```txt
-fintrackUsers/{uid}
-```
+## Sign-in methods
 
-## Enable sign-in methods
-
-In Firebase Console:
-
-1. Open **Authentication**.
-2. Go to **Sign-in method**.
-3. Enable **Email/Password**.
-4. Enable **Google** if you want the Google button to work.
+In Firebase Console → Authentication → Sign-in method, enable **Email/Password** and, for the Google button, **Google**.
 
 ## Firestore rules
 
-Use rules like this so every signed-in user can read and write only their own FinTrack document. Your account can also read the old shared document once for migration.
+Use the repository's [firestore.rules](../firestore.rules), not an older rule snippet. See [Firestore Rules](FIRESTORE_RULES.md) for local verification and separate deployment. Every signed-in user can read and write only their own private ledger. Only the verified legacy owner can read the old `fintrack/hiewu` document.
 
-```js
-rules_version = '2';
+## Ledger initialization
 
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function isOwner() {
-      return request.auth != null
-        && request.auth.token.email == "kudohieu1209@gmail.com";
-    }
-
-    match /fintrack/hiewu {
-      allow read: if isOwner();
-      allow write: if false;
-    }
-
-    match /fintrackUsers/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-  }
-}
-```
-
-## Existing data migration
-
-The app keeps the existing shared document untouched at:
-
-```txt
-fintrack/hiewu
-```
-
-On the first login with `kudohieu1209@gmail.com`, if the private document does not exist yet, the app copies data in this order:
-
-1. Existing Firestore data from `fintrack/hiewu`.
-2. Existing browser backup from `fintrack-local-data-v1`.
-3. Built-in sample data, only when neither source exists.
-
-The migration writes a new private copy to `fintrackUsers/{uid}` and marks it with `migratedFrom`, but it does not delete or overwrite the old shared document.
-
-Other accounts do not read or copy `fintrack/hiewu`. Their first login creates an empty private document at `fintrackUsers/{uid}`, then their own transactions, budgets, debts, goals, and notes are saved there.
+- On first sign-in, accounts without legacy data start with a blank ledger.
+- The legacy owner must verify their email before initializing a missing ledger. The app then imports the old Firestore document if it exists. It leaves that document untouched and never replaces an existing ledger automatically.
+- Some older app versions created a blank ledger before verification. If the app recognizes that exact legacy bootstrap state, a verified owner can choose **Import previous ledger** in Settings. The app rechecks that the ledger is still blank before copying and never overwrites existing data.
+- Browser caches are only for viewing an account's last confirmed data offline. Initialization never copies from browser cache or built-in sample transactions.
