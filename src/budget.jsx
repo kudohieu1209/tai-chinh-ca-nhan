@@ -11,6 +11,15 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   const [editAmt, setEditAmt] = useState(800000);
   const [confirmDelete, setConfirmDelete] = useState(null);
   const formRef = useRef(null);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const trySave = async (write) => {
+    if (savePending.current) return false;
+    savePending.current = true;
+    setSaving(true);
+    try { return await write() === true; }
+    finally { savePending.current = false; setSaving(false); }
+  };
   const today = new Date();
   const safeViewMonth = Number.isInteger(viewMonth) ? viewMonth : today.getMonth();
   const safeViewYear = Number.isInteger(viewYear) ? viewYear : today.getFullYear();
@@ -54,14 +63,14 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
     setEditAmt(800000);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (editAmt <= 0) return;
-    onSaveBudget(editCat, editAmt);
+    if (!await trySave(() => onSaveBudget(editCat, editAmt))) return;
     handleCancel();
   };
 
-  const handleDelete = (cat) => {
-    onDeleteBudget(cat);
+  const handleDelete = async (cat) => {
+    if (!await trySave(() => onDeleteBudget(cat))) return;
     setConfirmDelete(null);
     if (editingCat === cat) handleCancel();
   };
@@ -140,7 +149,7 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
             <span className="field-label">{t("Hạn mức / tháng", "Limit / month")}</span>
             <MoneyInput value={editAmt} onChange={setEditAmt} />
           </div>
-          <button className="btn" style={{ height: 38 }} onClick={handleSave}>
+          <button className="btn" style={{ height: 38 }} disabled={saving} onClick={handleSave}>
             <Icons.check size={14} /> {editingCat ? t("Lưu", "Save") : t("Thêm", "Add")}
           </button>
         </div>

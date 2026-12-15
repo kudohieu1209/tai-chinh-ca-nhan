@@ -1,51 +1,11 @@
 # Firestore Rules — FinTrack
 
-Trang **Admin → Quản lý tài khoản** (hiện với owner `kudohieu1209@gmail.com` và user có custom claim `role: "admin"`) đọc toàn bộ collection `fintrackUsers` để liệt kê người dùng và tóm tắt tài chính của họ.
+Nguồn quy tắc nằm ở [firestore.rules](../firestore.rules). Mỗi tài khoản chỉ đọc và ghi sổ tài chính của chính mình. Role `admin` không cấp quyền đọc giao dịch, khoản nợ hoặc ghi chú cá nhân. Chủ tài khoản cũ đã xác minh email chỉ có thể đọc đúng tài liệu cũ để nhập dữ liệu lần đầu.
 
-Mặc định, mỗi user chỉ được đọc/ghi document của chính mình. Để dashboard hoạt động, cần cấp thêm quyền **đọc** cho owner và admin. Dán rules dưới đây vào [Firebase Console](https://console.firebase.google.com/) → **Firestore Database → Rules → Publish**:
+Trang quản trị web không truy vấn hồ sơ tài chính. Sử dụng Firebase Console → Authentication hoặc CLI cục bộ để quản lý tài khoản. Lệnh `list` và `get` chỉ đọc thông tin Firebase Auth; lệnh xóa dữ liệu vẫn cần chỉ định `--with-data` một cách tường minh.
 
-```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
+## Triển khai riêng với giao diện
 
-    // Mỗi user toàn quyền với document của chính mình.
-    // Owner và admin (qua custom claim) được đọc toàn bộ — phục vụ dashboard Admin.
-    match /fintrackUsers/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
-      allow read: if request.auth != null
-        && (request.auth.token.email == "kudohieu1209@gmail.com"
-            || request.auth.token.role == "admin");
-    }
+Gộp PR, chạy build hoặc cập nhật Vercel **không** đổi rules trên Firebase. Trước khi áp dụng, lưu bản quy tắc đang chạy và kiểm tra cấu hình trên Firebase Emulator bằng dữ liệu giả: tài khoản A đọc/ghi sổ của A, không đọc/ghi sổ của B; tài khoản có role admin cũng không đọc được sổ của B; người chưa đăng nhập không đọc được; quy tắc nhập dữ liệu cũ chỉ áp dụng cho đúng một tài liệu.
 
-    // Document dùng chung cũ (legacy) — chỉ owner đọc được để di trú dữ liệu.
-    match /fintrack/{docId} {
-      allow read: if request.auth != null
-        && request.auth.token.email == "kudohieu1209@gmail.com";
-    }
-  }
-}
-```
-
-## Dashboard Admin là read-only
-
-Dashboard trong app **chỉ để xem** (liệt kê tài khoản, tóm tắt tài chính, tìm kiếm). Các thao tác quản lý nhạy cảm được thực hiện qua **CLI local** `admin/users.mjs` — bấm vào nút thao tác (khoá, phân quyền, đặt lại mật khẩu, xoá) sẽ hiện lệnh CLI tương ứng kèm nút sao chép.
-
-```bash
-cd admin
-node users.mjs list
-node users.mjs get someone@example.com
-node users.mjs disable someone@example.com
-node users.mjs enable someone@example.com
-node users.mjs reset someone@example.com
-node users.mjs set-role someone@example.com admin
-node users.mjs clear-role someone@example.com
-node users.mjs delete someone@example.com --with-data
-```
-
-Xem `admin/README.md` để biết chi tiết.
-
-## Ghi chú
-
-- Nếu đổi email owner, sửa cả các chỗ: rules ở trên, hằng số `OWNER_EMAIL` trong `src/app.jsx`, `src/settings.jsx`, và `admin/users.mjs`.
-- Custom claim `role` được set qua CLI (`set-role`). User phải đăng xuất/đăng nhập lại để claim có hiệu lực.
+Sau khi kiểm tra và xác nhận đúng project Firebase, chủ dự án có thể công bố nội dung `firestore.rules` trong Firebase Console. Không dùng rules rộng hơn chỉ để khôi phục bảng thống kê quản trị cũ. Khi cần thống kê quản trị, thiết kế dữ liệu tổng hợp riêng không chứa giao dịch chi tiết.

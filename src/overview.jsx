@@ -150,7 +150,7 @@ function GoalRow({ goal, onEdit, onDelete }) {
   );
 }
 
-function Overview({ transactions, allTransactions, debts, budgets = [], goals, notes = "", quickTemplates = [], onSaveNotes, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
+function Overview({ transactions, allTransactions, debts, budgets = [], goals, notes = "", quickTemplates = [], onSaveNotes, notesReadOnly, notesStatus, onRetryNotes, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
   const tr = useCallback((vi, en) => {
     if (lang === "en") return en;
     if (lang === "zh") return zhDict[en] || en;
@@ -162,6 +162,8 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const [hoverDebt, setHoverDebt] = useState(null);
   const [debtView, setDebtView] = useState("owe");
   const [chartView, setChartView] = useState("day");
+  const { saving, submit } = useLedgerForm();
+  const [editTxError, setEditTxError] = useState("");
   const [editTx, setEditTx] = useState(null);
   const [editDesc, setEditDesc] = useState("");
   const [editAmount, setEditAmount] = useState(0);
@@ -176,12 +178,12 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const [addTxAmount, setAddTxAmount] = useState(0);
   const [addTxError, setAddTxError] = useState("");
   const [addTxCat, setAddTxCat] = useState(() => Object.keys(CATEGORIES)[0] || "Ăn uống");
-  const [addTxDate, setAddTxDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [addTxDate, setAddTxDate] = useState(() => localDateKey());
   const [showIncome, setShowIncome] = useState(false);
   const [incDesc, setIncDesc] = useState("");
   const [incAmount, setIncAmount] = useState(0);
   const [incError, setIncError] = useState("");
-  const [incDate, setIncDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [incDate, setIncDate] = useState(() => localDateKey());
   const [incomeTab, setIncomeTab] = useState("add");
   const [expenseTab, setExpenseTab] = useState("add");
   const [selectedCat, setSelectedCat] = useState(null);
@@ -192,24 +194,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const monthPickerAnchorRef = useRef(null);
   const [monthPickerFloating, setMonthPickerFloating] = useState(false);
   const [editingTemplates, setEditingTemplates] = useState(false);
-  const [newTplDesc, setNewTplDesc] = useState("");
-  const [newTplAmount, setNewTplAmount] = useState(0);
   const activeCat = hoverCat ?? pinnedCat;
   const togglePinnedCat = (id) => setPinnedCat(p => (p === id ? null : id));
-  const saveQuickTemplates = (tpls) => {
-    onSaveQuickTemplates && onSaveQuickTemplates(tpls);
-  };
-  // Older saved templates predate the `type` field, so keep treating them as
-  // expense templates. Deriving both lists here also keeps opening either
-  // quick-add modal from referencing an undeclared variable.
-  const expenseTemplates = useMemo(
-    () => quickTemplates.filter(tpl => tpl.type !== "income"),
-    [quickTemplates]
-  );
-  const incomeTemplates = useMemo(
-    () => quickTemplates.filter(tpl => tpl.type === "income"),
-    [quickTemplates]
-  );
+  const editTemplates = typeof onSaveQuickTemplates === "function" ? () => setEditingTemplates(true) : null;
 
   useEffect(() => {
     setHoverCat(null);
@@ -431,26 +418,40 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
     expenseMoM != null && { key: "mom", icon: expenseMoM >= 0 ? "arrowUp" : "arrowDown", label: tr("Chi so tháng trước", "Spend vs last month"), value: `${expenseMoM >= 0 ? "+" : ""}${expenseMoM.toFixed(0)}%`, tone: expenseMoM > 0 ? "red" : "green" },
   ].filter(Boolean);
 
-  const handleAddQuickTx = () => {
+  const openExpense = () => {
+    setAddTxType("expense");
+    setAddTxDate(localDateKey());
+    setAddTxError("");
+    setShowAddTx(true);
+  };
+  const openIncome = () => {
+    setIncDate(localDateKey());
+    setIncError("");
+    setShowIncome(true);
+  };
+
+  const handleAddQuickTx = async () => {
+    if (saving) return;
     if (!addTxDesc.trim() || addTxAmount <= 0) {
       setAddTxError(tr("Hãy nhập mô tả và số tiền hợp lệ.", "Please enter a description and a valid amount."));
       return;
     }
     setAddTxError("");
-    if (onAddTransaction) {
-      onAddTransaction({
-        type: addTxType,
-        desc: addTxDesc.trim(),
-        amount: addTxAmount,
-        cat: addTxType === "expense" ? addTxCat : "Thu nhập",
-        date: addTxDate,
-      });
+    const accepted = await submit(onAddTransaction, {
+      type: addTxType,
+      desc: addTxDesc.trim(),
+      amount: addTxAmount,
+      cat: addTxType === "expense" ? addTxCat : "Thu nhập",
+      date: addTxDate,
+    });
+    if (!accepted) {
+      setAddTxError(tr("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again."));
+      return;
     }
     setAddTxDesc("");
     setAddTxAmount(0);
     setAddTxCat(Object.keys(CATEGORIES)[0] || "Ăn uống");
-    setAddTxDate(new Date().toISOString().slice(0, 10));
-    // setShowAddTx(false);
+    setAddTxDate(localDateKey());
   };
 
   const incomeTxns = useMemo(() =>
@@ -469,54 +470,61 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
     [transactions]
   );
 
-  const handleAddIncome = () => {
+  const handleAddIncome = async () => {
+    if (saving) return;
     if (!incDesc.trim() || incAmount <= 0) {
       setIncError(tr("Hãy nhập mô tả và số tiền hợp lệ.", "Please enter a description and a valid amount."));
       return;
     }
     setIncError("");
-    if (onAddTransaction) {
-      onAddTransaction({
-        type: "income",
-        desc: incDesc.trim(),
-        amount: incAmount,
-        cat: "Thu nhập",
-        date: incDate,
-      });
+    const accepted = await submit(onAddTransaction, {
+      type: "income",
+      desc: incDesc.trim(),
+      amount: incAmount,
+      cat: "Thu nhập",
+      date: incDate,
+    });
+    if (!accepted) {
+      setIncError(tr("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again."));
+      return;
     }
     setIncDesc("");
     setIncAmount(0);
-    setIncDate(new Date().toISOString().slice(0, 10));
+    setIncDate(localDateKey());
   };
 
-  const handleSaveGoal = (g) => {
-    onSaveGoal(g);
-    setEditingGoal(null);
+  const handleSaveGoal = async (g) => {
+    if (await submit(onSaveGoal, g)) setEditingGoal(null);
   };
 
   // ── Inline edit of a history transaction (floating panel beside the modal) ──
   const openEditTx = (t) => {
+    if (saving) return;
+    setEditTxError("");
     setEditTx(t);
     setEditDesc(t.desc || "");
     setEditAmount(t.amount || 0);
     setEditCat(t.cat || "");
-    setEditDate(t.date || new Date().toISOString().slice(0, 10));
+    setEditDate(t.date || localDateKey());
   };
   const closeEditTx = () => setEditTx(null);
-  const saveEditTx = () => {
-    if (!editTx || !editDesc.trim() || editAmount <= 0) return;
-    onUpdateTransaction && onUpdateTransaction(editTx.id, {
+  const saveEditTx = async () => {
+    if (saving || !editTx || !editDesc.trim() || editAmount <= 0) return;
+    setEditTxError("");
+    const accepted = await submit(onUpdateTransaction, editTx.id, {
       desc: editDesc.trim(),
       amount: editAmount,
       cat: editTx.type === "expense" ? editCat : "Thu nhập",
       date: editDate,
     });
-    closeEditTx();
+    if (accepted) closeEditTx();
+    else setEditTxError(tr("Chưa lưu được thay đổi.", "Couldn't save changes."));
   };
-  const deleteEditTx = () => {
-    if (!editTx) return;
-    onDeleteTransaction && onDeleteTransaction(editTx.id);
-    closeEditTx();
+  const deleteEditTx = async () => {
+    if (saving || !editTx) return;
+    setEditTxError("");
+    if (await submit(onDeleteTransaction, editTx.id)) closeEditTx();
+    else setEditTxError(tr("Chưa xóa được giao dịch.", "Couldn't delete transaction."));
   };
   const editTxPanel = editTx ? (
     <div className="tx-edit-panel" role="dialog" aria-label={tr("Sửa giao dịch", "Edit transaction")}>
@@ -524,11 +532,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
         <div className="tx-edit-panel-title">
           {editTx.type === "expense" ? tr("Sửa chi tiêu", "Edit expense") : tr("Sửa thu nhập", "Edit income")}
         </div>
-        <button className="modal-close" onClick={closeEditTx} aria-label={tr("Đóng", "Close")} title={tr("Đóng", "Close")}>
+        <button className="modal-close" disabled={saving} onClick={closeEditTx} aria-label={tr("Đóng", "Close")} title={tr("Đóng", "Close")}>
           <Icons.x size={14} />
         </button>
       </div>
-      <div className="tx-edit-panel-body">
+      <fieldset className="tx-edit-panel-body" disabled={saving} style={{ border: 0, margin: 0, minWidth: 0 }}>
         <div className="field">
           <span className="field-label">{tr("MÔ TẢ", "DESCRIPTION")}</span>
           <input
@@ -568,12 +576,13 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           <span className="field-label">{tr("NGÀY", "DATE")}</span>
           <input className="input" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} />
         </div>
-      </div>
+        {editTxError && <div className="modal-error" role="alert">{editTxError}</div>}
+      </fieldset>
       <div className="tx-edit-panel-foot">
-        <button className="btn btn-secondary tx-edit-delete" onClick={deleteEditTx}>
+        <button className="btn btn-secondary tx-edit-delete" disabled={saving} onClick={deleteEditTx}>
           <Icons.trash size={14} /> {tr("Xóa", "Delete")}
         </button>
-        <button className="btn" onClick={saveEditTx} disabled={!editDesc.trim() || editAmount <= 0}>
+        <button className="btn" onClick={saveEditTx} disabled={saving || !editDesc.trim() || editAmount <= 0}>
           {tr("Lưu thay đổi", "Save changes")}
         </button>
       </div>
@@ -628,8 +637,13 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
             </div>
             <div className="hero-chip" role="button" tabIndex={0} style={{ cursor: "pointer" }}
-                 onClick={() => { setIncDate(new Date().toISOString().slice(0, 10)); setIncError(""); setShowIncome(true); }}
-                 onKeyDown={e => (e.key === "Enter" || e.key === " ") && (setIncDate(new Date().toISOString().slice(0, 10)), setIncError(""), setShowIncome(true))}>
+                 onClick={openIncome}
+                 onKeyDown={e => {
+                   if (e.key === "Enter" || e.key === " ") {
+                     e.preventDefault();
+                     openIncome();
+                   }
+                 }}>
               <span className="hero-chip-label">
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--c-green)", display: "inline-block", marginRight: 4 }} /> {tr("Thu tháng này", "Income")}
                 <Icons.chevRight size={11} style={{ marginLeft: 3, opacity: 0.55 }} />
@@ -640,8 +654,13 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
               </span>
             </div>
             <div className="hero-chip" role="button" tabIndex={0} style={{ cursor: "pointer" }}
-                 onClick={() => { setAddTxType("expense"); setAddTxDate(new Date().toISOString().slice(0, 10)); setAddTxError(""); setShowAddTx(true); }}
-                 onKeyDown={e => (e.key === "Enter" || e.key === " ") && (setAddTxType("expense"), setAddTxError(""), setShowAddTx(true))}>
+                 onClick={openExpense}
+                 onKeyDown={e => {
+                   if (e.key === "Enter" || e.key === " ") {
+                     e.preventDefault();
+                     openExpense();
+                   }
+                 }}>
               <span className="hero-chip-label">
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--c-red)", display: "inline-block", marginRight: 4 }} /> {tr("Chi tháng này", "Spending")}
                 <Icons.chevRight size={11} style={{ marginLeft: 3, opacity: 0.55 }} />
@@ -743,9 +762,8 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
             footer={
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button className="btn btn-secondary" onClick={() => setNoteOpen(false)}>{tr("Hủy", "Cancel")}</button>
-                <button className="btn" onClick={() => {
-                  if (onSaveNotes) onSaveNotes(noteText);
-                  setNoteOpen(false);
+                <button className="btn" disabled={notesReadOnly || typeof onSaveNotes !== "function"} onClick={() => {
+                  if (onSaveNotes(noteText) !== false) setNoteOpen(false);
                 }}>{tr("Lưu", "Save")}</button>
               </div>
             }
@@ -759,9 +777,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                 fontFamily: "inherit", lineHeight: 1.6, boxSizing: "border-box",
               }}
               placeholder={tr("Ghi chú nhanh về tháng này…", "Quick note about this month…")}
+              readOnly={notesReadOnly || typeof onSaveNotes !== "function"}
               value={noteText}
               onChange={e => setNoteText(e.target.value)}
             />
+            <NoteSaveStatus status={noteText === notes ? notesStatus || "idle" : "draft"} readOnly={notesReadOnly || typeof onSaveNotes !== "function"} onRetry={onRetryNotes} />
           </Modal>
         )}
         {debtModalOpen && (
@@ -795,14 +815,22 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
             </div>
           </Modal>
         )}
-        {showAddTx && (
+        {editingTemplates && (
+          <QuickTemplateModal
+            templates={quickTemplates}
+            onSave={onSaveQuickTemplates}
+            onClose={() => setEditingTemplates(false)}
+            typeFilter={showIncome ? "income" : "expense"}
+          />
+        )}
+        {showAddTx && !editingTemplates && (
           <Modal
             title={tr("Thêm giao dịch", "Add transaction")}
-            onClose={() => { setShowAddTx(false); setEditingTemplates(false); setExpenseTab("add"); setEditTx(null); setAddTxError(""); }}
+            onClose={() => { if (saving) return; setShowAddTx(false); setExpenseTab("add"); setEditTx(null); setAddTxError(""); }}
             width={440}
             sidePanel={editTxPanel}
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <fieldset disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
               {/* Tab toggle */}
               <div style={{
                 display: "flex", background: "var(--surface-2)", borderRadius: 10,
@@ -842,82 +870,17 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
               {expenseTab === "add" ? (
                 <>
-                  {/* MẪU NHANH */}
-                  <div className="mobile-hide-templates">
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                      <span className="field-label">{tr("MẪU NHANH", "QUICK TEMPLATES")}</span>
-                      <button
-                        className="btn btn-secondary"
-                        style={{ height: 26, padding: "0 10px", fontSize: 12, gap: 4, minWidth: 0 }}
-                        onClick={() => { setEditingTemplates(e => !e); setNewTplDesc(""); setNewTplAmount(0); }}
-                      >
-                        <Icons.pencil size={11} /> {editingTemplates ? tr("Xong", "Done") : tr("Sửa", "Edit")}
-                      </button>
-                    </div>
-                    {editingTemplates ? (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {expenseTemplates.map((tpl, i) => (
-                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-md)" }}>
-                            <span style={{ flex: 1, fontSize: 13, color: "var(--text)" }}>
-                              {tpl.desc} · <span className="num">{fmtShort(tpl.amount)}</span>
-                            </span>
-                            <button className="goal-action-btn danger" title={tr("Xóa", "Delete")} onClick={() => saveQuickTemplates(quickTemplates.filter(t => t !== tpl))}>
-                              <Icons.trash size={12} />
-                            </button>
-                          </div>
-                        ))}
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <input
-                            className="input"
-                            type="text"
-                            placeholder={tr("Tên mẫu…", "Template name…")}
-                            value={newTplDesc}
-                            onChange={e => setNewTplDesc(e.target.value)}
-                            style={{ flex: 2 }}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" && newTplDesc.trim() && newTplAmount > 0) {
-                                saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "expense", desc: newTplDesc.trim(), amount: newTplAmount, cat: addTxCat }]);
-                                setNewTplDesc(""); setNewTplAmount(0);
-                              }
-                            }}
-                          />
-                          <div style={{ flex: 1 }}>
-                            <MoneyInput value={newTplAmount} onChange={setNewTplAmount} />
-                          </div>
-                          <button
-                            className="btn"
-                            style={{ height: 38, padding: "0 12px", flexShrink: 0 }}
-                            disabled={!newTplDesc.trim() || newTplAmount <= 0}
-                            onClick={() => {
-                              if (!newTplDesc.trim() || newTplAmount <= 0) return;
-                              saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "expense", desc: newTplDesc.trim(), amount: newTplAmount, cat: addTxCat }]);
-                              setNewTplDesc(""); setNewTplAmount(0);
-                            }}
-                          >
-                            <Icons.plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {expenseTemplates.length === 0 ? (
-                          <span style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>
-                        ) : expenseTemplates.map((tpl, i) => (
-                          <button
-                            key={i}
-                            onClick={() => { setAddTxDesc(tpl.desc); setAddTxAmount(tpl.amount); if (tpl.cat && CATEGORIES[tpl.cat]) setAddTxCat(tpl.cat); }}
-                            style={{
-                              padding: "6px 12px", borderRadius: 99, fontSize: 13,
-                              background: "var(--surface-2)", color: "var(--text)",
-                              border: "0.5px solid var(--border)", cursor: "pointer", whiteSpace: "nowrap",
-                            }}
-                          >
-                            {tpl.desc} <span className="num" style={{ color: "var(--text-2)" }}>{fmtShort(tpl.amount)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <QuickTemplatePicker
+                    templates={quickTemplates}
+                    type="expense"
+                    onEdit={editTemplates}
+                    onApply={tpl => {
+                      setAddTxError("");
+                      setAddTxDesc(tpl.desc);
+                      setAddTxAmount(tpl.amount);
+                      setAddTxCat(tpl.cat);
+                    }}
+                  />
 
                   {/* MÔ TẢ */}
                   <div className="field">
@@ -977,10 +940,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {addTxError && <div className="modal-error" style={{ margin: 0 }}>{addTxError}</div>}
                   <button
                     className="btn"
+                    disabled={saving}
                     onClick={handleAddQuickTx}
                     style={{ height: 50, fontSize: 16, fontWeight: 700, opacity: (!addTxDesc.trim() || addTxAmount <= 0) ? 0.5 : 1 }}
                   >
-                    <Icons.plus size={16} /> {tr("Thêm giao dịch", "Add transaction")}
+                    <Icons.plus size={16} /> {saving ? tr("Đang lưu…", "Saving…") : tr("Thêm giao dịch", "Add transaction")}
                   </button>
                 </>
               ) : (
@@ -989,9 +953,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {expenseTxns.length === 0 ? (
                     <Empty icon="inbox" title={tr("Chưa có chi tiêu", "No expenses yet")} text={tr("Thêm giao dịch đầu tiên của tháng", "Add your first transaction this month")} />
                   ) : (() => {
-                    const todayStr = new Date().toISOString().slice(0, 10);
-                    const yest = new Date(); yest.setDate(yest.getDate() - 1);
-                    const yestStr = yest.toISOString().slice(0, 10);
+                    const todayStr = localDateKey(today);
+                    const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+                    const yestStr = localDateKey(yest);
                     const dayLabel = (d) => {
                       if (d === todayStr) return tr("HÔM NAY", "TODAY");
                       if (d === yestStr) return tr("HÔM QUA", "YESTERDAY");
@@ -1039,17 +1003,17 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   })()}
                 </div>
               )}
-            </div>
+            </fieldset>
           </Modal>
         )}
-        {showIncome && (
+        {showIncome && !editingTemplates && (
           <Modal
             title={tr("Thêm giao dịch", "Add transaction")}
-            onClose={() => { setShowIncome(false); setIncomeTab("add"); setEditingTemplates(false); setEditTx(null); setIncError(""); }}
+            onClose={() => { if (saving) return; setShowIncome(false); setIncomeTab("add"); setEditTx(null); setIncError(""); }}
             width={440}
             sidePanel={editTxPanel}
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <fieldset disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
               {/* Tab toggle */}
               <div style={{
                 display: "flex", background: "var(--surface-2)", borderRadius: 10,
@@ -1089,82 +1053,16 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
 
               {incomeTab === "add" ? (
                 <>
-                  {/* MẪU NHANH */}
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                      <span className="field-label">{tr("MẪU NHANH", "QUICK TEMPLATES")}</span>
-                      <button
-                        className="btn btn-secondary"
-                        style={{ height: 26, padding: "0 10px", fontSize: 12, gap: 4, minWidth: 0 }}
-                        onClick={() => { setEditingTemplates(e => !e); setNewTplDesc(""); setNewTplAmount(0); }}
-                      >
-                        <Icons.pencil size={11} /> {editingTemplates ? tr("Xong", "Done") : tr("Sửa", "Edit")}
-                      </button>
-                    </div>
-                    {editingTemplates ? (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {incomeTemplates.map((tpl, i) => (
-                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-md)" }}>
-                            <span style={{ flex: 1, fontSize: 13, color: "var(--text)" }}>
-                              {tpl.desc} · <span className="num">{fmtShort(tpl.amount)}</span>
-                            </span>
-                            <button className="goal-action-btn danger" title={tr("Xóa", "Delete")} onClick={() => saveQuickTemplates(quickTemplates.filter(t => t !== tpl))}>
-                              <Icons.trash size={12} />
-                            </button>
-                          </div>
-                        ))}
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <input
-                            className="input"
-                            type="text"
-                            placeholder={tr("Tên mẫu…", "Template name…")}
-                            value={newTplDesc}
-                            onChange={e => setNewTplDesc(e.target.value)}
-                            style={{ flex: 2 }}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" && newTplDesc.trim() && newTplAmount > 0) {
-                                saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "income", desc: newTplDesc.trim(), amount: newTplAmount }]);
-                                setNewTplDesc(""); setNewTplAmount(0);
-                              }
-                            }}
-                          />
-                          <div style={{ flex: 1 }}>
-                            <MoneyInput value={newTplAmount} onChange={setNewTplAmount} />
-                          </div>
-                          <button
-                            className="btn"
-                            style={{ height: 38, padding: "0 12px", flexShrink: 0 }}
-                            disabled={!newTplDesc.trim() || newTplAmount <= 0}
-                            onClick={() => {
-                              if (!newTplDesc.trim() || newTplAmount <= 0) return;
-                              saveQuickTemplates([...quickTemplates, { id: Date.now(), type: "income", desc: newTplDesc.trim(), amount: newTplAmount }]);
-                              setNewTplDesc(""); setNewTplAmount(0);
-                            }}
-                          >
-                            <Icons.plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {incomeTemplates.length === 0 ? (
-                          <span style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>
-                        ) : incomeTemplates.map((tpl, i) => (
-                          <button
-                            key={i}
-                            onClick={() => { setIncDesc(tpl.desc); setIncAmount(tpl.amount); }}
-                            style={{
-                              padding: "6px 12px", borderRadius: 99, fontSize: 13,
-                              background: "var(--surface-2)", color: "var(--text)",
-                              border: "0.5px solid var(--border)", cursor: "pointer", whiteSpace: "nowrap",
-                            }}
-                          >
-                            {tpl.desc} <span className="num" style={{ color: "var(--text-2)" }}>{fmtShort(tpl.amount)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <QuickTemplatePicker
+                    templates={quickTemplates}
+                    type="income"
+                    onEdit={editTemplates}
+                    onApply={tpl => {
+                      setIncError("");
+                      setIncDesc(tpl.desc);
+                      setIncAmount(tpl.amount);
+                    }}
+                  />
 
                   {/* MÔ TẢ */}
                   <div className="field">
@@ -1201,10 +1099,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {incError && <div className="modal-error" style={{ margin: 0 }}>{incError}</div>}
                   <button
                     className="btn"
+                    disabled={saving}
                     onClick={handleAddIncome}
                     style={{ height: 50, fontSize: 16, fontWeight: 700, opacity: (!incDesc.trim() || incAmount <= 0) ? 0.5 : 1 }}
                   >
-                    <Icons.plus size={16} /> {tr("Thêm giao dịch", "Add transaction")}
+                    <Icons.plus size={16} /> {saving ? tr("Đang lưu…", "Saving…") : tr("Thêm giao dịch", "Add transaction")}
                   </button>
                 </>
               ) : (
@@ -1213,9 +1112,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   {incomeTxns.length === 0 ? (
                     <Empty icon="inbox" title={tr("Chưa có thu nhập", "No income yet")} text={tr("Thêm khoản thu đầu tiên của tháng", "Add your first income this month")} />
                   ) : (() => {
-                    const todayStr = new Date().toISOString().slice(0, 10);
-                    const yest = new Date(); yest.setDate(yest.getDate() - 1);
-                    const yestStr = yest.toISOString().slice(0, 10);
+                    const todayStr = localDateKey(today);
+                    const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+                    const yestStr = localDateKey(yest);
                     const dayLabel = (d) => {
                       if (d === todayStr) return tr("HÔM NAY", "TODAY");
                       if (d === yestStr) return tr("HÔM QUA", "YESTERDAY");
@@ -1262,7 +1161,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   })()}
                 </div>
               )}
-            </div>
+            </fieldset>
           </Modal>
         )}
         {selectedCat && (() => {
@@ -1333,7 +1232,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           <Modal
             title={tr("Ngân sách", "Budget")}
             subtitle={monthLabel}
-            onClose={() => { setBudgetModalOpen(false); setAddingBudget(false); setNewBudgetCap(0); }}
+            onClose={() => { if (saving) return; setBudgetModalOpen(false); setAddingBudget(false); setNewBudgetCap(0); }}
             width={480}
             headerExtra={
               <button
@@ -1344,6 +1243,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                   setNewBudgetCap(0);
                   if (availableCats.length > 0) setNewBudgetCat(availableCats[0].name);
                 }}
+                disabled={saving}
                 title={tr("Thêm ngân sách", "Add budget")}
               >
                 <Icons.plus size={13} /> {tr("Thêm", "Add")}
@@ -1352,7 +1252,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               {addingBudget && (
-                <div style={{ padding: "14px 16px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-lg)", display: "flex", flexDirection: "column", gap: 12 }}>
+                <fieldset disabled={saving} style={{ minWidth: 0, margin: 0, padding: "14px 16px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-lg)", display: "flex", flexDirection: "column", gap: 12 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{tr("Thêm ngân sách mới", "Add new budget")}</div>
                   {availableCats.length === 0 ? (
                     <div style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Tất cả danh mục đã có ngân sách.", "All categories already have a budget.")}</div>
@@ -1374,10 +1274,10 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                       </div>
                       <div style={{ display: "flex", gap: 8 }}>
                         <button className="btn" style={{ flex: 1, height: 38 }}
-                          disabled={!newBudgetCat || newBudgetCap <= 0}
-                          onClick={() => {
-                            if (!newBudgetCat || newBudgetCap <= 0) return;
-                            onSaveBudget && onSaveBudget(newBudgetCat, newBudgetCap);
+                          disabled={saving || !newBudgetCat || newBudgetCap <= 0}
+                          onClick={async () => {
+                            if (saving || !newBudgetCat || newBudgetCap <= 0) return;
+                            if (!await submit(onSaveBudget, newBudgetCat, newBudgetCap)) return;
                             setAddingBudget(false);
                             setNewBudgetCap(0);
                           }}>
@@ -1389,7 +1289,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                       </div>
                     </>
                   )}
-                </div>
+                </fieldset>
               )}
               {allBudgetRows.length === 0 ? (
                 <Empty icon="inbox" title={tr("Chưa có ngân sách", "No budgets")} text={tr("Nhấn + Thêm để đặt hạn mức chi tiêu", "Tap + Add to set spending limits")} />

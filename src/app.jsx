@@ -6,30 +6,6 @@
 // Root app — Firebase connection + state management
 // (useState, useEffect, useMemo, useRef, useCallback are globally declared in components.jsx)
 
-const _SEED = {
-  transactions: [
-    { id: 1778822968346, type: "expense", desc: "tiền trọ, điện, nước, điều hòa, dịch vụ", amount: 2150000, cat: "Thuê trọ",  date: "2026-05-15" },
-    { id: 1778822564137, type: "income",  desc: "tiền tài khoản từ trước đó",               amount: 2126000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820901654, type: "income",  desc: "đổi từ tài khoản ra tiền mặt",             amount:  300000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820850607, type: "income",  desc: "anh chị cho",                               amount:  200000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820461601, type: "income",  desc: "bố chuyển",                                 amount: 3000000, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778820411461, type: "expense", desc: "du lịch Hạ Long",                           amount: 2856000, cat: "Du lịch",  date: "2026-05-15" },
-    { id: 1778818830478, type: "expense", desc: "Tiktok",                                     amount:   20000, cat: "Mua sắm",  date: "2026-05-15" },
-    { id: 1778818766842, type: "expense", desc: "Claude AI",                                  amount:  600000, cat: "Học tập",  date: "2026-05-15" },
-    { id: 1778818538887, type: "expense", desc: "bún chả, nước lọc",                         amount:   50000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781242777, type: "income",  desc: "tiền còn dư từ tháng trc",                  amount:    3220, cat: "Thu nhập", date: "2026-05-15" },
-    { id: 1778781183955, type: "expense", desc: "mỳ tôm, nước lọc, sữa fami",               amount:   50000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781118116, type: "expense", desc: "Bún cá",                                     amount:   25000, cat: "Ăn uống",  date: "2026-05-15" },
-    { id: 1778781069446, type: "income",  desc: "Mama Bank",                                  amount: 1000000, cat: "Thu nhập", date: "2026-05-15" },
-  ],
-  debts: [
-    { id: 1778822737101, name: "Shopee Easy", amount: 371061, type: "owe",  note: "",                                           settled: false },
-    { id: 1778781331331, name: "Ngân Thuân",  amount: 1356000, type: "owe", note: "tiền du lịch Hạ Long còn thiếu",            settled: false },
-    { id: 1778781003635, name: "Phú Sen",     amount: 140000,  type: "owe", note: "Tiền ăn + nước trên Vịnh Hạ Long",         settled: false },
-    { id: 1778780911964, name: "Hân",         amount: 77000,   type: "lend", note: "50k phở hồ Gươm, 12k nước cam, 15k kem",  settled: false },
-  ],
-};
-
 const firebaseConfig = {
   apiKey:            "AIzaSyATjEaKR5cpIhWTLTzmdKIiMV0ZDPT07xI",
   authDomain:        "taichinhhiewu.firebaseapp.com",
@@ -38,11 +14,6 @@ const firebaseConfig = {
   messagingSenderId: "742826409088",
   appId:             "1:742826409088:web:b072bdc22a9acc0ec4fa65",
 };
-
-const DEFAULT_GOALS = [
-  { id: 1, emoji: "💻", color: "#0A84FF", name: "MacBook Air M4",       current: 3200000, target: 28000000, monthly: 500000 },
-  { id: 2, emoji: "🏖️", color: "#FF9500", name: "Đi Đà Lạt cuối năm", current: 1100000, target: 3500000,  monthly: 600000 },
-];
 
 const LOCAL_DATA_KEY = "fintrack-local-data-v1";
 const OWNER_EMAIL = "kudohieu1209@gmail.com";
@@ -226,79 +197,138 @@ function AuthGate({ theme, onTheme, lang, onLang }) {
   );
 }
 
-function seedData() {
-  return {
-    transactions: _SEED.transactions,
-    debts: _SEED.debts,
-    budgets: [],
-    goals: DEFAULT_GOALS,
-    notes: "",
-  };
-}
-
+// Ledger helpers: no React state, so the same rules can be tested offline.
 function blankData() {
-  return {
-    transactions: [],
-    debts: [],
-    budgets: [],
-    goals: [],
-    notes: "",
-  };
+  return { transactions: [], debts: [], budgets: [], goals: [], categories: [], quickTemplates: [], notes: "" };
 }
 
-const BACKUP_SNAPSHOT_KEY = "fintrack-local-backup-snapshot";
+function normalizeLedger(raw = {}) {
+  const result = blankData();
+  for (const field of Object.keys(result)) {
+    const value = raw[field];
+    if (value == null) continue;
+    if (field === "notes" ? typeof value !== "string" : !Array.isArray(value)) {
+      throw new Error("Invalid ledger field: " + field);
+    }
+    result[field] = value;
+  }
+  // Translate only legacy records, never auto-write migrations from a listener.
+  if (!result.categories.length) result.transactions = migrateCats(result.transactions).result;
+  return result;
+}
 
-function readLocalData(user, { allowLegacy = false } = {}) {
+function readLocalData(user) {
+  if (!user?.uid) return null;
   try {
     const raw = localStorage.getItem(localDataKey(user));
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.transactions) && parsed.transactions.length > 0) {
-        return parsed;
-      }
-      // If primary local is empty, check snapshot backup
-      const snapRaw = localStorage.getItem(`${BACKUP_SNAPSHOT_KEY}:${user?.uid || "anon"}`);
-      if (snapRaw) {
-        const snapParsed = JSON.parse(snapRaw);
-        if (snapParsed && Array.isArray(snapParsed.transactions) && snapParsed.transactions.length > 0) {
-          return snapParsed;
-        }
-      }
-      return parsed;
-    }
-
-    if (allowLegacy) {
-      const legacyRaw = localStorage.getItem(LOCAL_DATA_KEY);
-      return legacyRaw ? JSON.parse(legacyRaw) : null;
-    }
-    return null;
-  } catch (err) {
-    console.warn("Local data unavailable:", err);
+    return raw ? normalizeLedger(JSON.parse(raw)) : null;
+  } catch {
     return null;
   }
 }
 
+// The per-UID cache is a read-only fallback, not a pending-write queue.
+// In particular an empty transactions array is authoritative, not corruption.
 function saveLocalData(data, user) {
+  if (!user?.uid) return;
   try {
-    const rawPrev = localStorage.getItem(localDataKey(user));
-    if (rawPrev) {
-      try {
-        const prev = JSON.parse(rawPrev);
-        const prevCount = Array.isArray(prev?.transactions) ? prev.transactions.length : 0;
-        const curCount = Array.isArray(data?.transactions) ? data.transactions.length : 0;
-        // Keep previous state as snapshot if current save has fewer transactions
-        if (prevCount > 0 && curCount < prevCount) {
-          localStorage.setItem(`${BACKUP_SNAPSHOT_KEY}:${user?.uid || "anon"}`, rawPrev);
-        }
-      } catch (_) {}
-    }
     localStorage.setItem(localDataKey(user), JSON.stringify(data));
-    if (isOwnerUser(user)) {
-      localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(data));
-    }
-  } catch (err) {
-    console.warn("Local data save failed:", err);
+  } catch {
+    console.warn("Could not cache the confirmed ledger on this device.");
   }
+}
+
+function ledgerConflict() {
+  return new Error("ledger-conflict");
+}
+
+// Only apply rows changed by this action. Firestore retries with a fresh
+// document, so an unrelated edit or deletion on another device survives.
+function mergeLedgerRows(previous, desired, remote, key) {
+  const id = row => String(row[key]);
+  const index = rows => {
+    const byId = new Map();
+    for (const row of rows) {
+      if (row?.[key] == null || byId.has(id(row))) throw ledgerConflict();
+      byId.set(id(row), row);
+    }
+    return byId;
+  };
+  const before = index(previous), next = index(desired), latest = index(remote);
+  const changed = new Set();
+  for (const k of new Set([...before.keys(), ...next.keys()])) {
+    if (JSON.stringify(before.get(k)) === JSON.stringify(next.get(k))) continue;
+    if (JSON.stringify(before.get(k)) !== JSON.stringify(latest.get(k))) throw ledgerConflict();
+    changed.add(k);
+  }
+  const retained = remote.filter(row => !changed.has(id(row)) || next.has(id(row)))
+    .map(row => changed.has(id(row)) ? next.get(id(row)) : row);
+  const added = desired.filter(row => !before.has(id(row)));
+  return [...added, ...retained];
+}
+
+function ledgerPatch(before, changes, remote) {
+  const patch = {};
+  const keys = { transactions: "id", debts: "id", goals: "id", budgets: "cat" };
+  // Category renames/removals cover all transactions and budgets. Reject a
+  // concurrent structural change rather than leaving dangling category names.
+  const guarded = changes.categories ? ["categories", "transactions", "budgets"]
+    : (changes.transactions || changes.budgets) ? ["categories"] : [];
+  for (const field of guarded) {
+    if (JSON.stringify(before[field]) !== JSON.stringify(remote[field])) throw ledgerConflict();
+  }
+  for (const [field, desired] of Object.entries(changes)) {
+    if (JSON.stringify(before[field]) === JSON.stringify(desired)) continue;
+    if (keys[field]) {
+      patch[field] = mergeLedgerRows(before[field], desired, remote[field], keys[field]);
+    } else {
+      // Notes and user-defined ordered lists are single editable values.
+      if (JSON.stringify(before[field]) !== JSON.stringify(remote[field])) throw ledgerConflict();
+      patch[field] = desired;
+    }
+  }
+  return patch;
+}
+
+async function writeLedger(session, before, changes, expected = {}) {
+  const { db, doc, active } = session;
+  return db.runTransaction(async tx => {
+    if (!active() || !session.writable) throw ledgerConflict();
+    const current = await tx.get(doc);
+    if (!active() || !session.writable || !current.exists) throw ledgerConflict();
+    const remote = normalizeLedger(current.data());
+    // A debounced editor can supply the value at the start of its draft,
+    // even if the listener has subsequently delivered a different value.
+    for (const [field, original] of Object.entries(expected)) {
+      if (JSON.stringify(remote[field]) !== JSON.stringify(original)) throw ledgerConflict();
+    }
+    const patch = ledgerPatch({ ...before, ...expected }, changes, remote);
+    if (Object.keys(patch).length) tx.update(doc, patch);
+  });
+}
+
+// Only initialize a confirmed missing document. A concurrent first login may
+// already have created it by the time this transaction is retried.
+async function initializeLedger(session, user) {
+  const { db, doc, active } = session;
+  return db.runTransaction(async tx => {
+    if (!active()) return;
+    const current = await tx.get(doc);
+    if (!active() || current.exists) return;
+    const legacy = isOwnerUser(user) && user.emailVerified === true
+      ? await tx.get(db.collection("fintrack").doc("hiewu")) : null;
+    if (!active()) return;
+    const initial = legacy?.exists ? normalizeLedger(legacy.data()) : blankData();
+    tx.set(doc, {
+      ...initial, ownerUid: user.uid, ownerEmail: user.email || "",
+      migratedFrom: legacy?.exists ? "fintrack/hiewu" : "blank",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+}
+
+function newLedgerId() {
+  return globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random().toString(36).slice(2);
 }
 
 function localDateKey(dateLike = new Date()) {
@@ -307,9 +337,9 @@ function localDateKey(dateLike = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function debtSettlementTransaction(debt, paidDate = new Date(), idPrefix = "settle") {
+function debtSettlementTransaction(debt, paidDate = new Date()) {
   return {
-    id: `${idPrefix}-${debt.id}`,
+    id: `settle-${debt.id}`,
     debtId: debt.id,
     type: debt.type === "owe" ? "expense" : "income",
     desc: debt.type === "owe" ? `Trả nợ ${debt.name}` : `Thu nợ ${debt.name}`,
@@ -320,25 +350,14 @@ function debtSettlementTransaction(debt, paidDate = new Date(), idPrefix = "sett
 }
 
 function isDebtSettlementTransactionForDebt(t, debt) {
-  if (!t || !debt) return false;
-
-  const debtId = String(debt.id);
-  if (t.debtId != null && String(t.debtId) === debtId) return true;
-
-  const txId = String(t.id ?? "");
-  if (txId === `settle-${debtId}` || txId === `settle-backfill-${debtId}`) return true;
-
-  const expectedType = debt.type === "owe" ? "expense" : "income";
-  const expectedCat = debt.type === "owe" ? "Trả nợ" : "Thu nhập";
-  const expectedDesc = debt.type === "owe" ? `Trả nợ ${debt.name}` : `Thu nợ ${debt.name}`;
-  return (
-    t.type === expectedType &&
-    t.cat === expectedCat &&
-    String(t.desc || "").trim() === expectedDesc &&
-    (Number(t.amount) || 0) === (Number(debt.amount) || 0)
-  );
+  if (!t || debt?.id == null) return false;
+  if (t.debtId != null) return String(t.debtId) === String(debt.id);
+  // Only deterministic legacy settlement IDs are evidence of a link.
+  // An unrelated receipt can have exactly the same name, amount and date.
+  return t.id === `settle-${debt.id}` || t.id === `settle-backfill-${debt.id}`;
 }
 
+// End ledger helpers.
 function getMonthlyBalance(transactions, viewYear, viewMonth) {
   const monthStart = new Date(viewYear, viewMonth, 1);
   const nextMonthStart = new Date(viewYear, viewMonth + 1, 1);
@@ -373,17 +392,14 @@ function getMonthlyBalance(transactions, viewYear, viewMonth) {
 }
 
 function App() {
-  const [allTransactions, setAllTransactions] = useState([]);
-  const [debts, setDebts]       = useState([]);
-  const [budgets, setBudgets]   = useState([]);
-  const [goals, setGoals]       = useState([]);
-  const [notes, setNotes]       = useState("");
-  const [loaded, setLoaded]     = useState(false);
+  const [ledger, setLedger] = useState(blankData);
+  const { transactions: allTransactions, debts, budgets, goals, notes, quickTemplates } = ledger;
+  const [loadedUid, setLoadedUid] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState(null);
-  // Where the currently shown data came from: "remote" (live Firestore),
-  // "local" (cached backup), or "seed" (built-in sample — DB unreachable).
-  const [dataSource, setDataSource] = useState("remote");
+  const ledgerSession = useRef(null);
+  const [dataSource, setDataSource] = useState("local");
+  const [writeError, setWriteError] = useState("");
   const [page, setPage]         = useState("overview");
   const [theme, setTheme]       = useState(() => localStorage.getItem("hieu-theme") || "light");
   const [lang, setLang]         = useState(() => localStorage.getItem("hieu-lang") || "vi");
@@ -424,288 +440,199 @@ function App() {
     const auth = firebase.auth();
     auth.languageCode = lang === "vi" ? "vi" : "en";
     return auth.onAuthStateChanged(user => {
+      if (ledgerSession.current?.uid !== user?.uid) {
+        ledgerSession.current = null;
+        setLoadedUid(null);
+        setLedger(blankData());
+        setPage("overview");
+        setWriteError("");
+      }
       setAuthUser(user);
       setAuthReady(true);
-      if (!user) {
-        window._fsDoc = null;
-        setLoaded(false);
-      }
     });
   }, [lang]);
 
   useEffect(() => {
     if (!authReady || !authUser) return undefined;
-    setLoaded(false);
-    // persistLocal: only cache to localStorage when the data is trustworthy
-    // (live remote data, or the user's own local backup). Never overwrite the
-    // local backup with built-in seed data — that would destroy the only
-    // surviving copy if the database is temporarily unreachable.
-    const hydrate = (data = {}, { persistLocal = true } = {}) => {
+    const user = authUser;
+    const db = firebase.firestore();
+    const doc = db.collection("fintrackUsers").doc(user.uid);
+    const active = () => ledgerSession.current === session && firebase.auth().currentUser?.uid === user.uid;
+    const session = { db, doc, uid: user.uid, active, writable: false };
+    ledgerSession.current = session;
+    let initializing = false;
+    let seenDocument = false;
+
+    const display = (data, live) => {
+      if (!active()) return;
+      session.writable = live;
       setCategories(data.categories);
       setCatsVersion(v => v + 1);
-      const { result, changed } = migrateCats(data.transactions || []);
-      const dbts = data.debts   || [];
-      const bdgs = data.budgets || [];
-      const gls  = data.goals   || DEFAULT_GOALS;
-      const nts  = data.notes   || "";
-      const openDebtSettlements = result.filter(t =>
-        dbts.some(debt => !debt.settled && isDebtSettlementTransactionForDebt(t, debt))
-      );
-      const cleanedResult = openDebtSettlements.length
-        ? result.filter(t => !dbts.some(debt => !debt.settled && isDebtSettlementTransactionForDebt(t, debt)))
-        : result;
-      const missingSettlementTxs = dbts
-        .filter(debt => debt.settled && debt.paidDate && !cleanedResult.some(t => isDebtSettlementTransactionForDebt(t, debt)))
-        .map(debt => debtSettlementTransaction(debt, debt.paidDate, "settle-backfill"));
-      const txns = missingSettlementTxs.length ? [...missingSettlementTxs, ...cleanedResult] : cleanedResult;
-      setAllTransactions(txns);
-      setDebts(dbts);
-      setBudgets(bdgs);
-      setGoals(gls);
-      setNotes(nts);
-      setLoaded(true);
-      if (persistLocal) {
-        saveLocalData({ categories: Object.values(CATEGORIES), transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes: nts }, authUser);
+      setLedger(data);
+      setDataSource(live ? "remote" : "local");
+      setLoadedUid(user.uid);
+      if (live) {
+        saveLocalData(data, user);
+        setWriteError(error => error === "offline" ? "" : error);
       }
-      return { txns, dbts, bdgs, gls, nts, changed, missingSettlementTxs, openDebtSettlements };
     };
 
-    getFirebaseApp();
-    const db = firebase.firestore();
-    window._fsDoc = db.collection("fintrackUsers").doc(authUser.uid);
-
-    const unsub = window._fsDoc.onSnapshot(async snap => {
-      if (snap.exists) {
-        setDataSource("remote");
-        const remoteData = snap.data() || {};
-        let needCloudHeal = false;
-
-        // Auto-heal protection: if local backup has transactions missing from cloud, merge them
-        const local = readLocalData(authUser, { allowLegacy: isOwnerUser(authUser) });
-        const localTxns = Array.isArray(local?.transactions) ? local.transactions : [];
-        const remoteTxns = Array.isArray(remoteData.transactions) ? remoteData.transactions : [];
-
-        if (localTxns.length > 0) {
-          const remoteIds = new Set(remoteTxns.map(t => String(t.id)));
-          const localExtra = localTxns.filter(t => t.id && !remoteIds.has(String(t.id)));
-          if (localExtra.length > 0) {
-            console.warn(`[FinTrack AutoHeal] Found ${localExtra.length} transactions in local backup not in cloud. Merging...`);
-            remoteData.transactions = [...remoteTxns, ...localExtra];
-            needCloudHeal = true;
-          }
-        }
-
-        // Owner legacy recovery: if owner account ever has 0 transactions, check fintrack/hiewu
-        if (isOwnerUser(authUser) && (!remoteData.transactions || remoteData.transactions.length === 0)) {
-          const legacySnap = await db.collection("fintrack").doc("hiewu").get().catch(() => null);
-          if (legacySnap?.exists && Array.isArray(legacySnap.data()?.transactions) && legacySnap.data().transactions.length > 0) {
-            console.warn("[FinTrack AutoHeal] Restoring owner legacy transactions from fintrack/hiewu...");
-            const legData = legacySnap.data();
-            remoteData.transactions = legData.transactions || [];
-            remoteData.debts = legData.debts || remoteData.debts || [];
-            remoteData.budgets = legData.budgets || remoteData.budgets || [];
-            remoteData.categories = legData.categories || remoteData.categories;
-            remoteData.notes = legData.notes || remoteData.notes || "";
-            needCloudHeal = true;
-          }
-        }
-
-        const { txns, dbts, bdgs, gls, nts, changed, missingSettlementTxs, openDebtSettlements } = hydrate(remoteData);
-        if (needCloudHeal || changed || missingSettlementTxs.length || openDebtSettlements.length) {
-          window._fsDoc.set({ transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes: nts }, { merge: true });
-        }
-      } else {
-        // Only the owner account may migrate the old shared document or old
-        // browser cache. Other accounts start with a private blank document.
-        const canMigrateLegacy = isOwnerUser(authUser);
-        const legacySnap = canMigrateLegacy
-          ? await db.collection("fintrack").doc("hiewu").get().catch(err => {
-              console.warn("Legacy data migration skipped:", err);
-              return null;
-            })
-          : null;
-        const local = readLocalData(authUser, { allowLegacy: canMigrateLegacy });
-
-        // If owner and NEITHER legacy nor local is available (e.g. temporary offline/permission issue on new device),
-        // DO NOT write a permanent "blank" document to Firestore!
-        if (canMigrateLegacy && !legacySnap?.exists && (!local || !local.transactions || local.transactions.length === 0)) {
-          console.warn("[FinTrack] Postponing empty document creation for owner because legacy source could not be verified.");
-          const fallback = blankData();
-          setDataSource("local");
-          hydrate(fallback, { persistLocal: false });
-          return;
-        }
-
-        const fallback = legacySnap?.exists ? legacySnap.data() : local || blankData();
-        setDataSource(legacySnap?.exists ? "remote" : local ? "local" : "remote");
-        const { txns, dbts, bdgs, gls, nts } = hydrate(fallback, { persistLocal: legacySnap?.exists || !!local });
-        window._fsDoc.set({
-          categories: Object.values(CATEGORIES),
-          transactions: txns,
-          debts: dbts,
-          budgets: bdgs,
-          goals: gls,
-          notes: nts,
-          ownerUid: authUser.uid,
-          ownerEmail: authUser.email || "",
-          migratedFrom: legacySnap?.exists ? "fintrack/hiewu" : local ? "localStorage" : "blank",
-          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
+    const fallback = () => display(readLocalData(user) || blankData(), false);
+    const unsub = doc.onSnapshot({ includeMetadataChanges: true }, async snap => {
+      if (!active() || snap.metadata?.hasPendingWrites) return;
+      if (snap.metadata?.fromCache) {
+        fallback();
+        return;
       }
-    }, err => {
-      // Database unreachable (often: Firestore security rules expired/blocked).
-      // Show the last good local copy if we have one, otherwise the sample —
-      // but NEVER write seed over the local backup or to Firestore here.
-      console.error("Firebase error:", err);
-      const local = readLocalData(authUser, { allowLegacy: isOwnerUser(authUser) });
-      const fallback = local || (isOwnerUser(authUser) ? seedData() : blankData());
-      setDataSource(local ? "local" : "seed");
-      hydrate(fallback, { persistLocal: false });
-    });
-
-    return () => unsub();
+      if (snap.exists) {
+        seenDocument = true;
+        try {
+          display(normalizeLedger(snap.data()), true);
+        } catch {
+          fallback();
+        }
+        return;
+      }
+      session.writable = false;
+      // Do not recreate a removed document from an old cache or legacy copy.
+      if (seenDocument || readLocalData(user)) {
+        fallback();
+        return;
+      }
+      if (initializing) return;
+      initializing = true;
+      try {
+        await initializeLedger(session, user);
+      } catch {
+        if (active() && !seenDocument) fallback();
+      } finally {
+        initializing = false;
+      }
+    }, fallback);
+    return () => {
+      if (ledgerSession.current === session) ledgerSession.current = null;
+      unsub();
+    };
   }, [authReady, authUser?.uid, authUser?.email]);
 
-  const persist = useCallback((txns, dbts, bdgs, gls) => {
-    // While showing built-in sample data (database unreachable), do not write
-    // anything: persisting here would overwrite the real local backup — and
-    // the real remote data once the connection returns — with sample data.
-    if (dataSource === "seed") return;
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: txns, debts: dbts, budgets: bdgs, goals: gls, notes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({ transactions: txns, debts: dbts, budgets: bdgs, goals: gls }, { merge: true }).catch(console.error);
+  // Never label unacknowledged edits as synced or turn a stale cache into
+  // a replacement document. The listener alone updates the visible ledger.
+  const session = ledgerSession.current;
+  const commitLedger = useCallback(async (changes, { expected } = {}) => {
+    if (!session?.active() || session.uid !== authUser?.uid) return false;
+    if (!session.writable || dataSource !== "remote") {
+      setWriteError("offline");
+      return false;
     }
-  }, [notes, dataSource, authUser?.uid]);
+    setWriteError("");
+    try {
+      await writeLedger(session, ledger, changes, expected);
+      return session.active();
+    } catch (error) {
+      if (session.active()) setWriteError(error.message === "ledger-conflict" ? "conflict" : "failed");
+      return false;
+    }
+  }, [ledger, session, authUser?.uid, dataSource]);
 
   // ── Transaction CRUD ──
-  const addTransaction = useCallback((tx) => {
-    const next = [{ ...tx, id: Date.now() }, ...allTransactions];
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const addTransaction = useCallback(tx => {
+    return commitLedger({ transactions: [{ ...tx, id: newLedgerId() }, ...allTransactions] });
+  }, [allTransactions, commitLedger]);
+
+  const canEditTransaction = useCallback(id => {
+    const tx = allTransactions.find(t => t.id === id);
+    if (debts.some(d => isDebtSettlementTransactionForDebt(tx, d))) {
+      setWriteError("debt");
+      return false;
+    }
+    return !!tx;
+  }, [allTransactions, debts]);
 
   const updateTransaction = useCallback((id, patch) => {
-    const next = allTransactions.map(t => (
+    if (!canEditTransaction(id)) return false;
+    const transactions = allTransactions.map(t => (
       t.id === id ? { ...t, ...patch, amount: Number(patch.amount) || t.amount } : t
     ));
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ transactions });
+  }, [allTransactions, canEditTransaction, commitLedger]);
 
-  const deleteTransaction = useCallback((id) => {
-    const next = allTransactions.filter(t => t.id !== id);
-    setAllTransactions(next);
-    persist(next, debts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteTransaction = useCallback(id => {
+    if (!canEditTransaction(id)) return false;
+    return commitLedger({ transactions: allTransactions.filter(t => t.id !== id) });
+  }, [allTransactions, canEditTransaction, commitLedger]);
 
-  // ── Debt CRUD ──
-  const addDebt = useCallback((debt) => {
-    const next = [...debts, { ...debt, id: Date.now() }];
-    setDebts(next);
-    persist(allTransactions, next, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  // ── Debt CRUD: the debt and its posting always commit together. ──
+  const addDebt = useCallback(debt => {
+    return commitLedger({ debts: [...debts, { ...debt, id: newLedgerId() }] });
+  }, [debts, commitLedger]);
 
-  const deleteDebt = useCallback((id) => {
+  const deleteDebt = useCallback(id => {
     const debt = debts.find(d => d.id === id);
-    const next = debts.filter(d => d.id !== id);
-    const nextTransactions = debt
-      ? allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt))
-      : allTransactions.filter(t => t.debtId !== id);
-    setDebts(next);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, next, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    if (!debt) return false;
+    return commitLedger({
+      debts: debts.filter(d => d.id !== id),
+      transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
+    });
+  }, [allTransactions, debts, commitLedger]);
 
   const updateDebt = useCallback((id, patch) => {
     const current = debts.find(d => d.id === id);
-    if (!current) return;
-
+    if (!current) return false;
     const updated = { ...current, ...patch, amount: Number(patch.amount) || current.amount };
-    const nextDebts = debts.map(d => d.id === id ? updated : d);
-    const nextTransactions = allTransactions.map(t => (
-      t.debtId === id
-        ? {
-            ...t,
-            type: updated.type === "owe" ? "expense" : "income",
-            desc: updated.type === "owe" ? `Trả nợ ${updated.name}` : `Thu nợ ${updated.name}`,
-            amount: updated.amount,
-            cat: updated.type === "owe" ? "Trả nợ" : "Thu nhập",
-          }
-        : t
-    ));
+    const transactions = allTransactions.map(t => isDebtSettlementTransactionForDebt(t, current)
+      ? { ...t, ...debtSettlementTransaction(updated), id: t.id, date: t.date || localDateKey(updated.paidDate) }
+      : t);
+    return commitLedger({ debts: debts.map(d => d.id === id ? updated : d), transactions });
+  }, [allTransactions, debts, commitLedger]);
 
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
-
-  const reopenDebt = useCallback((id) => {
+  const reopenDebt = useCallback(id => {
     const debt = debts.find(d => d.id === id);
-    if (!debt) return;
+    if (!debt?.settled) return false;
+    return commitLedger({
+      debts: debts.map(d => d.id === id ? { ...d, settled: false, paidDate: null } : d),
+      transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
+    });
+  }, [allTransactions, debts, commitLedger]);
 
-    const nextDebts = debts.map(d => (
-      d.id === id ? { ...d, settled: false, paidDate: null } : d
-    ));
-    const nextTransactions = allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt));
-
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
-
-  const settleDebt = useCallback((id) => {
+  const settleDebt = useCallback(id => {
     const debt = debts.find(d => d.id === id);
-    if (!debt || debt.settled) return;
-
+    if (!debt || debt.settled) return false;
     const now = new Date();
-    const settlementTx = debtSettlementTransaction(debt, now);
-    const nextDebts = debts.map(d => d.id === id ? { ...d, settled: true, paidDate: now.toISOString() } : d);
-    const nextTransactions = allTransactions.some(t => isDebtSettlementTransactionForDebt(t, debt))
-      ? allTransactions
-      : [settlementTx, ...allTransactions];
-
-    setDebts(nextDebts);
-    setAllTransactions(nextTransactions);
-    persist(nextTransactions, nextDebts, budgets, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    const posted = allTransactions.some(t => isDebtSettlementTransactionForDebt(t, debt));
+    return commitLedger({
+      debts: debts.map(d => d.id === id ? { ...d, settled: true, paidDate: now.toISOString() } : d),
+      transactions: posted ? allTransactions : [debtSettlementTransaction(debt, now), ...allTransactions],
+    });
+  }, [allTransactions, debts, commitLedger]);
 
   // ── Budget CRUD ──
   const saveBudget = useCallback((cat, cap) => {
-    const exists = budgets.some(b => b.cat === cat);
-    const next = exists
+    const next = budgets.some(b => b.cat === cat)
       ? budgets.map(b => b.cat === cat ? { ...b, cap } : b)
       : [...budgets, { cat, cap }];
-    setBudgets(next);
-    persist(allTransactions, debts, next, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ budgets: next });
+  }, [budgets, commitLedger]);
 
-  const deleteBudget = useCallback((cat) => {
-    const next = budgets.filter(b => b.cat !== cat);
-    setBudgets(next);
-    persist(allTransactions, debts, next, goals);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteBudget = useCallback(cat => {
+    return commitLedger({ budgets: budgets.filter(b => b.cat !== cat) });
+  }, [budgets, commitLedger]);
 
   // ── Goal CRUD ──
-  const saveGoal = useCallback((goal) => {
-    const exists = goals.some(g => g.id === goal.id);
-    const next = exists
+  const saveGoal = useCallback(goal => {
+    const next = goals.some(g => g.id === goal.id)
       ? goals.map(g => g.id === goal.id ? goal : g)
       : [...goals, goal];
-    setGoals(next);
-    persist(allTransactions, debts, budgets, next);
-  }, [allTransactions, debts, budgets, goals, persist]);
+    return commitLedger({ goals: next });
+  }, [goals, commitLedger]);
 
-  const deleteGoal = useCallback((id) => {
-    const next = goals.filter(g => g.id !== id);
-    setGoals(next);
-    persist(allTransactions, debts, budgets, next);
-  }, [allTransactions, debts, budgets, goals, persist]);
+  const deleteGoal = useCallback(id => {
+    return commitLedger({ goals: goals.filter(g => g.id !== id) });
+  }, [goals, commitLedger]);
 
   // ── Category management ──
   // Applies the new list, renames categories on existing transactions/budgets,
   // and reassigns transactions of deleted categories to "Khác".
   const saveCategories = useCallback((nextList, renames = {}, removed = []) => {
-    if (dataSource === "seed") return;
     const removedSet = new Set(removed);
     const mapCat = (catName) => {
       if (renames[catName]) return renames[catName];
@@ -729,28 +656,19 @@ function App() {
       if (!nextBudgets.some(x => x.cat === cat)) nextBudgets.push({ ...b, cat });
     });
 
-    setCategories(nextList);
-    setCatsVersion(v => v + 1);
-    setAllTransactions(nextTransactions);
-    setBudgets(nextBudgets);
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: nextTransactions, debts, budgets: nextBudgets, goals, notes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({
-        categories: Object.values(CATEGORIES),
-        transactions: nextTransactions,
-        budgets: nextBudgets,
-      }, { merge: true }).catch(console.error);
-    }
-  }, [allTransactions, budgets, debts, goals, notes, dataSource, authUser?.uid]);
+    return commitLedger({ categories: nextList, transactions: nextTransactions, budgets: nextBudgets });
+  }, [allTransactions, budgets, commitLedger]);
 
-  const saveNotes = useCallback((nextNotes) => {
-    setNotes(nextNotes);
-    if (dataSource === "seed") return;
-    saveLocalData({ categories: Object.values(CATEGORIES), transactions: allTransactions, debts, budgets, goals, notes: nextNotes }, authUser);
-    if (window._fsDoc) {
-      window._fsDoc.set({ notes: nextNotes }, { merge: true }).catch(console.error);
-    }
-  }, [allTransactions, debts, budgets, goals, dataSource, authUser?.uid]);
+  const noteProps = useNoteDraft({
+    uid: authUser?.uid,
+    loaded: !!authUser?.uid && loadedUid === authUser.uid,
+    source: dataSource,
+    notes,
+    commit: commitLedger,
+  });
+  const saveQuickTemplates = useCallback(
+    next => commitLedger({ quickTemplates: next }), [commitLedger]
+  );
 
   // Filter transactions for viewed month
   const monthTransactions = useMemo(() => {
@@ -770,7 +688,7 @@ function App() {
       <AuthGate theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} />
     </LangContext.Provider>
   );
-  if (!loaded) return <AppSkeleton />;
+  if (loadedUid !== authUser.uid) return <AppSkeleton />;
 
   const t = (vi, en) => {
     if (lang === "en") return en;
@@ -790,7 +708,9 @@ function App() {
     debts,
     budgets,
     goals,
-    notes,
+    ...noteProps,
+    quickTemplates,
+    onSaveQuickTemplates: saveQuickTemplates,
     viewMonth,
     viewYear,
     monthLabel,
@@ -810,7 +730,6 @@ function App() {
     onDeleteBudget:      deleteBudget,
     onSaveGoal:          saveGoal,
     onDeleteGoal:        deleteGoal,
-    onSaveNotes:         saveNotes,
     onSaveCategories:    saveCategories,
     onNavigate:          setPage,
     theme,
@@ -841,19 +760,19 @@ function App() {
         isAdmin={isOwner}
       />
       <main className="main">
-        {dataSource !== "remote" && (
+        {(dataSource !== "remote" || writeError) && (
           <div className="data-warning" role="alert">
             <Icons.bell size={15} />
             <span>
-              {dataSource === "seed"
-                ? t(
-                    "Chưa kết nối được cơ sở dữ liệu — đang hiển thị dữ liệu mẫu. ĐỪNG thêm/sửa giao dịch lúc này. Dữ liệu thật của bạn vẫn an toàn trên server; kiểm tra kết nối/Firestore rồi tải lại.",
-                    "Couldn't connect to the database — showing sample data. DON'T add/edit transactions right now. Your real data is still safe on the server; check the connection/Firestore and reload."
-                  )
-                : t(
-                    "Chưa kết nối được cơ sở dữ liệu — đang hiển thị bản sao lưu cục bộ. Thay đổi sẽ không được đồng bộ cho tới khi kết nối lại.",
-                    "Couldn't connect to the database — showing a local backup. Changes won't sync until the connection is restored."
-                  )}
+              {dataSource !== "remote" || writeError === "offline"
+                ? t("Chưa xác nhận được dữ liệu máy chủ. Bạn có thể xem bản cục bộ và viết bản nháp ghi chú. Không thể đồng bộ giao dịch khi mất kết nối.",
+                    "Cannot confirm server data. You can view the local copy and draft notes. Transactions cannot sync while offline.")
+                : writeError === "conflict"
+                ? t("Dữ liệu đã thay đổi. Chưa lưu thao tác này, hãy kiểm tra rồi thử lại.",
+                    "The ledger changed. This edit was not saved. Review and try again.")
+                : writeError === "debt"
+                ? t("Hãy sửa hoặc mở lại khoản này trong Sổ ghi nợ.", "Edit or reopen this payment in the debt ledger.")
+                : t("Không lưu được thay đổi. Hãy kiểm tra kết nối và thử lại.", "Could not save the change. Check your connection and retry.")}
             </span>
           </div>
         )}
@@ -871,7 +790,9 @@ function App() {
             onLang={setLang}
           />
         )}
-        <PageEl key={page} {...pageProps} />
+        <div style={{ display: "contents" }} inert={dataSource !== "remote" && page !== "settings" && page !== "notes" ? "" : undefined}>
+          <PageEl key={authUser.uid + ":" + page} {...pageProps} />
+        </div>
       </main>
       <BottomNav activePage={page} onChange={setPage} debts={debts} lang={lang} />
     </div>

@@ -89,42 +89,9 @@ function pad(value, width) {
   return str.length >= width ? str : str + " ".repeat(width - str.length);
 }
 
-function padStart(value, width) {
-  const str = String(value ?? "");
-  return str.length >= width ? str : " ".repeat(width - str.length) + str;
-}
-
-function money(amount) {
-  return new Intl.NumberFormat("vi-VN").format(Math.round(amount || 0)) + " đ";
-}
-
-function sumAmount(items, predicate) {
-  if (!Array.isArray(items)) return 0;
-  return items.filter(predicate).reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
-}
-
-// Mirrors the app's money math (index.html): balance = income − expense.
-function summarize(data) {
-  const txns = Array.isArray(data?.transactions) ? data.transactions : [];
-  const debts = Array.isArray(data?.debts) ? data.debts : [];
-  const goals = Array.isArray(data?.goals) ? data.goals : [];
-  const income = sumAmount(txns, (t) => t.type === "income");
-  const expense = sumAmount(txns, (t) => t.type === "expense");
-  return {
-    income,
-    expense,
-    balance: income - expense,
-    owe: sumAmount(debts, (d) => d.type === "owe" && !d.settled),
-    lend: sumAmount(debts, (d) => d.type === "lend" && !d.settled),
-    goalSaved: goals.reduce((s, g) => s + (Number(g.current) || 0), 0),
-    txCount: txns.length,
-  };
-}
-
 // --- commands ----------------------------------------------------------------
 
 async function cmdList(auth) {
-  const db = getFirestore();
   const users = [];
   let pageToken;
   do {
@@ -138,30 +105,16 @@ async function cmdList(auth) {
     return;
   }
 
-  console.log(
-    `\n  ${pad("EMAIL", 32)}${pad("ROLE", 18)}${pad("STATUS", 10)}${padStart("BALANCE", 18)}${padStart("TXNS", 7)}`
-  );
-  console.log("  " + "-".repeat(82));
-  let grandTotal = 0;
-  for (const u of users) {
-    const docSnap = await db.collection(USERS_COLLECTION).doc(u.uid).get();
-    const status = u.disabled ? "DISABLED" : "active";
-    const s = docSnap.exists ? summarize(docSnap.data()) : null;
-    const balanceCol = s ? money(s.balance) : "(no data)";
-    const txCol = s ? String(s.txCount) : "—";
-    if (s) grandTotal += s.balance;
-    console.log(
-      `  ${pad(u.email || "(no email)", 32)}${pad(roleOf(u), 18)}${pad(status, 10)}${padStart(balanceCol, 18)}${padStart(txCol, 7)}`
-    );
+  console.log(`\n  ${pad("EMAIL", 32)}${pad("ROLE", 18)}${pad("STATUS", 12)}UID`);
+  for (const user of users) {
+    const status = user.disabled ? "DISABLED" : "active";
+    console.log(`  ${pad(user.email || "(no email)", 32)}${pad(roleOf(user), 18)}${pad(status, 12)}${user.uid}`);
   }
-  console.log("  " + "-".repeat(82));
-  console.log(`  ${pad("Total: " + users.length + " user(s)", 60)}${padStart(money(grandTotal), 18)}\n`);
+  console.log(`\n  Total: ${users.length} user(s)\n`);
 }
 
 async function cmdGet(auth, target) {
   const user = await resolveUser(auth, target);
-  const db = getFirestore();
-  const docSnap = await db.collection(USERS_COLLECTION).doc(user.uid).get();
 
   console.log(`\n  Email      : ${user.email || "(none)"}`);
   console.log(`  UID        : ${user.uid}`);
@@ -171,22 +124,6 @@ async function cmdGet(auth, target) {
   console.log(`  Created    : ${user.metadata.creationTime}`);
   console.log(`  Last login : ${user.metadata.lastSignInTime || "never"}`);
   console.log(`  Providers  : ${user.providerData.map((p) => p.providerId).join(", ") || "—"}`);
-
-  if (!docSnap.exists) {
-    console.log(`  Firestore  : no data document\n`);
-    return;
-  }
-  const data = docSnap.data();
-  const count = (key) => (Array.isArray(data[key]) ? data[key].length : 0);
-  const s = summarize(data);
-  console.log(`  Records    : ${count("transactions")} txns · ${count("debts")} debts · ` +
-    `${count("budgets")} budgets · ${count("goals")} goals · ${count("notes")} notes`);
-  console.log(`\n  Tổng thu   : ${money(s.income)}`);
-  console.log(`  Tổng chi   : ${money(s.expense)}`);
-  console.log(`  Số dư      : ${money(s.balance)}`);
-  console.log(`  Đang nợ    : ${money(s.owe)}   (mình nợ người khác)`);
-  console.log(`  Cho vay    : ${money(s.lend)}   (người khác nợ mình)`);
-  console.log(`  Đã để dành : ${money(s.goalSaved)}   (mục tiêu tiết kiệm)\n`);
 }
 
 async function cmdDisable(auth, target, force) {
@@ -243,44 +180,36 @@ async function cmdClearRole(auth, target) {
 
 async function cmdSyncLegacy(auth, target) {
   const user = await resolveUser(auth, target || OWNER_EMAIL);
-  const db = getFirestore();
-  const legacySnap = await db.collection("fintrack").doc("hiewu").get();
-  if (!legacySnap.exists) {
-    fail('Legacy document "fintrack/hiewu" does not exist.');
+  if (!isOwner(user) || !user.emailVerified) {
+    fail("Legacy data can only be imported by the verified owner.");
   }
-  const legacyData = legacySnap.data();
-  const userDocRef = db.collection(USERS_COLLECTION).doc(user.uid);
-  const userSnap = await userDocRef.get();
-  const currentData = userSnap.exists ? userSnap.data() : {};
-
-  const quickTemplates =
-    Array.isArray(currentData.quickTemplates) && currentData.quickTemplates.length
-      ? currentData.quickTemplates
-      : Array.isArray(legacyData.quickTemplates)
-      ? legacyData.quickTemplates
-      : [];
-
-  const restored = {
-    categories: legacyData.categories || currentData.categories || [],
-    transactions: legacyData.transactions || [],
-    debts: legacyData.debts || [],
-    budgets: legacyData.budgets || [],
-    goals: legacyData.goals || [],
-    notes: legacyData.notes || "",
-    quickTemplates,
-    ownerUid: user.uid,
-    ownerEmail: user.email || "",
-    migratedFrom: "fintrack/hiewu",
-    migratedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-
-  await userDocRef.set(restored, { merge: true });
-  info(`Successfully synced legacy data (fintrack/hiewu) to ${user.email} (${user.uid}).`);
-  console.log(
-    `    Synced: ${restored.transactions.length} transactions, ${restored.debts.length} debts, ` +
-      `${restored.budgets.length} budgets, ${restored.categories.length} categories.`
-  );
+  const db = getFirestore();
+  const legacyDoc = db.collection("fintrack").doc("hiewu");
+  const userDoc = db.collection(USERS_COLLECTION).doc(user.uid);
+  const result = await db.runTransaction(async transaction => {
+    if ((await transaction.get(userDoc)).exists) return "exists";
+    const source = await transaction.get(legacyDoc);
+    if (!source.exists) return "missing";
+    const data = source.data();
+    const list = key => Array.isArray(data[key]) ? data[key] : [];
+    transaction.create(userDoc, {
+      categories: list("categories"),
+      transactions: list("transactions"),
+      debts: list("debts"),
+      budgets: list("budgets"),
+      goals: list("goals"),
+      quickTemplates: list("quickTemplates"),
+      notes: typeof data.notes === "string" ? data.notes : "",
+      ownerUid: user.uid,
+      ownerEmail: user.email || "",
+      migratedFrom: "fintrack/hiewu",
+      createdAt: new Date().toISOString(),
+    });
+    return "ok";
+  });
+  if (result === "exists") fail("The account already has a finance document. No data was overwritten.");
+  if (result === "missing") fail('Legacy document "fintrack/hiewu" does not exist.');
+  info("Imported the legacy document into the owner's new account document.");
 }
 
 // --- arg parsing & dispatch --------------------------------------------------
@@ -292,7 +221,7 @@ function printHelp() {
   Usage: node users.mjs <command> [args] [flags]
 
   Commands:
-    list                         List every user (email, uid, role, status, data?)
+    list                         List Firebase Auth accounts (email, UID, role, status)
     get <uid|email>              Show full details for one user
     disable <uid|email>          Block sign-in for an account
     enable  <uid|email>          Re-allow sign-in
@@ -300,7 +229,7 @@ function printHelp() {
     reset   <uid|email>          Generate a password-reset link to send the user
     set-role <uid|email> <role>  Set a custom role claim (e.g. admin)
     clear-role <uid|email>       Remove the custom role claim
-    sync-legacy [uid|email]      Sync legacy shared data (fintrack/hiewu) into user document
+    sync-legacy [uid|email]      Import legacy data only if the verified owner has no document
 
   Flags:
     --force        Allow acting on the owner account (${OWNER_EMAIL})

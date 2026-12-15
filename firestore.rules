@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Only the signed-in owner of a personal finance document can read or write it.
+    match /fintrackUsers/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Read one known legacy document only for initial import by its verified owner.
+    match /fintrack/hiewu {
+      allow get: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'kudohieu1209@gmail.com';
+    }
+  }
+}

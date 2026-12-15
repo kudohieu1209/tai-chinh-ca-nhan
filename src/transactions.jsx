@@ -8,19 +8,37 @@ const TX_WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 const TX_WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const TX_AMOUNT_STEPS = [5000, 10000, 30000, 50000, 100000];
 
-const txLocalIso = (d) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
 function txDayLabel(iso, t) {
   const tr = t || ((vi) => vi);
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
-  if (iso === txLocalIso(today)) return tr("Hôm nay", "Today");
-  if (iso === txLocalIso(yesterday)) return tr("Hôm qua", "Yesterday");
+  if (iso === localDateKey(today)) return tr("Hôm nay", "Today");
+  if (iso === localDateKey(yesterday)) return tr("Hôm qua", "Yesterday");
   const d = new Date(iso + "T00:00:00");
   const weekdays = tr.lang === "en" ? TX_WEEKDAYS_EN : TX_WEEKDAYS;
   return `${weekdays[d.getDay()]}, ${fmtDate(iso)}`;
+}
+
+// Keep the draft until the ledger acknowledges the write. A ref also locks
+// repeated Enter/click events before React has rendered the disabled form.
+function useLedgerForm() {
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const submit = async (write, ...args) => {
+    if (busy.current || typeof write !== "function") return false;
+    busy.current = true;
+    setSaving(true);
+    try {
+      return (await write(...args)) === true;
+    } catch {
+      return false;
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+  return { saving, submit };
 }
 
 // ====== CategoryManagerModal — add / rename / recolor / delete categories ======
@@ -31,6 +49,7 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
   );
   const [paletteIdx, setPaletteIdx] = useState(null);
   const [error, setError] = useState("");
+  const { saving, submit } = useLedgerForm();
   const pendingFocusIdx = useRef(null);
   const lockedSet = new Set(SYSTEM_CATEGORIES);
 
@@ -68,7 +87,7 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
     .filter(name => !keptKeys.has(name) && (usageCounts[name] || 0) > 0);
   const movedCount = removedInUse.reduce((s, name) => s + usageCounts[name], 0);
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const cleaned = rows.map(r => ({ ...r, name: r.name.trim() }));
     if (cleaned.some(r => !r.name)) { setError(t("Tên danh mục không được để trống", "Category name can't be empty")); return; }
     const names = cleaned.map(r => r.name);
@@ -77,29 +96,30 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
     const renames = {};
     cleaned.forEach(r => { if (r.key && r.key !== r.name) renames[r.key] = r.name; });
     const removed = Object.keys(CATEGORIES).filter(name => !keptKeys.has(name));
-    onSave(cleaned.map(({ name, emoji, color }) => ({ name, emoji: emoji || "📦", color })), renames, removed);
-    onClose();
+    const list = cleaned.map(({ name, emoji, color }) => ({ name, emoji: emoji || "📦", color }));
+    if (await submit(onSave, list, renames, removed)) onClose();
+    else setError(t("Chưa lưu được danh mục. Hãy thử lại.", "Couldn't save categories. Try again."));
   };
 
   return (
     <Modal
       title={t("Sửa danh mục", "Edit categories")}
       subtitle={t("Đổi tên, biểu tượng, màu hoặc thêm danh mục mới", "Rename, change icon/color, or add a new category")}
-      onClose={onClose}
+      onClose={() => !saving && onClose()}
       headerExtra={
-        <button className="quick-template-tool" onClick={addRow}>
+        <button className="quick-template-tool" disabled={saving} onClick={addRow}>
           <Icons.plus size={13} /> {t("Thêm", "Add")}
         </button>
       }
       footer={
         <>
           {error && <div className="modal-error">{error}</div>}
-          <button className="btn btn-secondary modal-btn" onClick={onClose}>{t("Hủy", "Cancel")}</button>
-          <button className="btn modal-btn" onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
+          <button className="btn btn-secondary modal-btn" disabled={saving} onClick={onClose}>{t("Hủy", "Cancel")}</button>
+          <button className="btn modal-btn" disabled={saving} onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
         </>
       }
     >
-      <div className="cat-editor">
+      <fieldset disabled={saving} className="cat-editor" style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
         {rows.map((r, idx) => {
           const locked = r.key && lockedSet.has(r.key);
           const usage = r.key ? usageCounts[r.key] || 0 : 0;
@@ -155,7 +175,7 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
             </React.Fragment>
           );
         })}
-      </div>
+      </fieldset>
       {removedInUse.length > 0 && (
         <div className="cat-editor-warning">
           <Icons.alertTri size={13} />
@@ -168,13 +188,70 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
   );
 }
 
-// ====== QuickTemplateModal — edit quick-entry templates in a dialog ======
-function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter = null }) {
+// Older templates use desc only and omit type. Keep their IDs stable across edits.
+function quickTemplateRows(templates) {
+  if (!Array.isArray(templates)) return [];
+  return templates.filter(tpl => tpl && typeof tpl === "object").map((tpl, index) => {
+    const type = tpl.type === "income" ? "income" : "expense";
+    const label = String(tpl.label || tpl.desc || "").trim();
+    const amount = Number(tpl.amount);
+    return {
+      ...tpl,
+      id: tpl.id ?? `legacy-${type}-${index}`,
+      type,
+      label,
+      desc: String(tpl.desc || label).trim() || label,
+      amount: Number.isSafeInteger(amount) && amount > 0 ? amount : 0,
+      cat: type === "income" ? "Thu nhập" : (Object.prototype.hasOwnProperty.call(CATEGORIES, tpl.cat) ? tpl.cat : "Khác"),
+    };
+  });
+}
+
+// A filtered editor must not overwrite the other tab. In particular, an old
+// untyped expense must be replaced, not appended again on every save.
+function mergeTemplateRows(templates, rows, typeFilter) {
+  const other = typeFilter && Array.isArray(templates)
+    ? templates.filter(tpl => (tpl?.type === "income" ? "income" : "expense") !== typeFilter)
+    : [];
+  return [...other, ...quickTemplateRows(rows)];
+}
+
+function QuickTemplatePicker({ templates, type, onApply, onEdit }) {
   const t = useT();
-  const [rows, setRows] = useState(() => templates
-    .filter(tpl => !typeFilter || tpl.type === typeFilter)
-    .map(tpl => ({ ...tpl }))
+  const rows = quickTemplateRows(templates).filter(tpl => tpl.type === type);
+  return (
+    <div className="quick-templates">
+      <div className="quick-template-head">
+        <div className="quick-template-label">{t("Mẫu nhanh", "Quick templates")}</div>
+        {onEdit ? (
+          <div className="quick-template-tools">
+            <button className="quick-template-tool" onClick={onEdit}>
+              <Icons.pencil size={13} /> {t("Sửa", "Edit")}
+            </button>
+          </div>
+        ) : <span role="status">{t("Chỉ xem", "Read only")}</span>}
+      </div>
+      {rows.length ? (
+        <div className="quick-template-list">
+          {rows.map(tpl => (
+            <button key={tpl.id} className={"quick-template-btn " + tpl.type} onClick={() => onApply(tpl)}>
+              <span style={{ overflowWrap: "anywhere" }}>{tpl.label || t("Mẫu mới", "New template")}</span>
+              <span className="num">{fmtShort(tpl.amount)}</span>
+            </button>
+          ))}
+        </div>
+      ) : onEdit && <span style={{ color: "var(--text-3)", fontSize: 13 }}>{t("Nhấn Sửa để thêm mẫu nhanh.", "Tap Edit to add quick templates.")}</span>}
+    </div>
   );
+}
+
+function QuickTemplateModal({ templates, onSave, onClose, typeFilter = null }) {
+  const t = useT();
+  const [rows, setRows] = useState(() => quickTemplateRows(templates)
+    .filter(tpl => !typeFilter || tpl.type === typeFilter)
+  );
+  const [error, setError] = useState("");
+  const { saving, submit } = useLedgerForm();
   const pendingFocusId = useRef(null);
 
   useEffect(() => {
@@ -193,6 +270,7 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
   }, [rows.length]);
 
   const updateRow = (id, patch) => {
+    setError("");
     setRows(rs => rs.map(r => {
       if (r.id !== id) return r;
       const next = { ...r, ...patch };
@@ -203,6 +281,7 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
     }));
   };
   const addRow = () => {
+    setError("");
     const id = `tpl-${Date.now()}`;
     pendingFocusId.current = id;
     const type = typeFilter || "expense";
@@ -215,38 +294,49 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
       cat: type === "income" ? "Thu nhập" : (Object.keys(CATEGORIES)[0] || "Khác"),
     }]);
   };
-  const removeRow = (id) => setRows(rs => rs.filter(r => r.id !== id));
+  const removeRow = (id) => {
+    setError("");
+    setRows(rs => rs.filter(r => r.id !== id));
+  };
 
-  const handleSave = () => {
-    const normalizedRows = rows.map((tpl, i) => normalize(tpl, i));
-    onSave(typeFilter
-      ? [...templates.filter(tpl => tpl.type !== typeFilter), ...normalizedRows]
-      : normalizedRows
-    );
-    onClose();
+  const handleSave = async () => {
+    if (saving || typeof onSave !== "function") return;
+    if (rows.some(r => !r.label.trim() || !Number.isSafeInteger(r.amount) || r.amount <= 0)) {
+      setError(t("Nhập tên và số tiền hợp lệ cho từng mẫu.", "Enter a name and a valid amount for each template."));
+      return;
+    }
+    setError("");
+    if (await submit(onSave, mergeTemplateRows(templates, rows, typeFilter))) {
+      onClose();
+      return;
+    }
+    setError(t("Chưa lưu được mẫu. Hãy thử lại.", "Couldn't save templates. Try again."));
   };
 
   return (
     <Modal
       title={t("Sửa mẫu nhanh", "Edit quick templates")}
       subtitle={t("Mẫu giúp điền sẵn form chỉ với một chạm", "Templates prefill the form with a single tap")}
-      onClose={onClose}
+      onClose={() => !saving && onClose()}
       headerExtra={
-        <button className="quick-template-tool" onClick={addRow}>
+        <button className="quick-template-tool" onClick={addRow} disabled={saving}>
           <Icons.plus size={13} /> {t("Thêm", "Add")}
         </button>
       }
       footer={
         <>
-          <button className="btn btn-secondary modal-btn" onClick={onClose}>{t("Hủy", "Cancel")}</button>
-          <button className="btn modal-btn" onClick={handleSave}><Icons.check size={14} /> {t("Lưu", "Save")}</button>
+          <button className="btn btn-secondary modal-btn" disabled={saving} onClick={onClose}>{t("Hủy", "Cancel")}</button>
+          <button className="btn modal-btn" disabled={saving || typeof onSave !== "function"} onClick={handleSave}>
+            <Icons.check size={14} /> {saving ? t("Đang lưu…", "Saving…") : t("Lưu", "Save")}
+          </button>
         </>
       }
     >
+      {error && <div className="modal-error" role="alert">{error}</div>}
       {rows.length === 0 ? (
         <Empty icon="inbox" title={t("Chưa có mẫu nào", "No templates yet")} text={t("Bấm Thêm để tạo mẫu đầu tiên", "Tap Add to create your first one")} />
       ) : (
-        <div className="quick-template-editor">
+        <fieldset className="quick-template-editor" disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
           {rows.map(tpl => (
             <div
               className={"quick-template-edit-row " + tpl.type}
@@ -288,7 +378,7 @@ function QuickTemplateModal({ templates, normalize, onSave, onClose, typeFilter 
               </button>
             </div>
           ))}
-        </div>
+        </fieldset>
       )}
     </Modal>
   );
@@ -366,7 +456,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
   const [mode, setMode] = useState("expense");
   const [desc, setDesc] = useState("");
   const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => localDateKey());
   const [cat, setCat] = useState("Ăn uống");
   const [search, setSearch] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -374,6 +464,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sortMode, setSortMode] = useState("date-desc");
   const [justAdded, setJustAdded] = useState(false);
+  const { saving, submit } = useLedgerForm();
   const [btnSuccess, setBtnSuccess] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [shakeField, setShakeField] = useState(null);
@@ -473,21 +564,6 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
     if (categoryFilter !== "all" && !CATEGORIES[categoryFilter]) setCategoryFilter("all");
   });
 
-  const normalizeQuickTemplate = (tpl, idx = 0, options = {}) => {
-    const { allowEmptyLabel = false } = options;
-    const type = tpl.type === "income" ? "income" : "expense";
-    const rawLabel = String(tpl.label ?? tpl.desc ?? "");
-    const label = allowEmptyLabel ? rawLabel : (rawLabel.trim() || "Mẫu mới");
-    return {
-      id: tpl.id || `${Date.now()}-${idx}`,
-      label,
-      type,
-      desc: String(tpl.desc || label).trim() || label,
-      amount: Number(tpl.amount) || 0,
-      cat: type === "income" ? incomeCat : (tpl.cat || firstExpenseCat),
-    };
-  };
-
   useEffect(() => {
     if (mode === "income" && categoryFilter !== "all") {
       setCategoryFilter("all");
@@ -497,34 +573,38 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
   const clearDraft = () => {
     setDesc("");
     setAmount(0);
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(localDateKey());
     setEditingTx(null);
     setFieldErrors({});
     setShakeField(null);
   };
 
   const applyTemplate = (tpl) => {
+    setFieldErrors({});
+    setShakeField(null);
     setEditingTx(null);
     setMode(tpl.type);
     setDesc(tpl.desc || tpl.label || "");
     setAmount(Number(tpl.amount) || 0);
     if (tpl.type === "expense") setCat(tpl.cat || firstExpenseCat);
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(localDateKey());
   };
 
   const startEdit = (tx) => {
+    setFieldErrors({});
     setEditingTx(tx);
     setMode(tx.type || "expense");
     setDesc(tx.desc || "");
     setAmount(tx.amount || 0);
     setCat(tx.type === "expense" ? (tx.cat || firstExpenseCat) : firstExpenseCat);
-    setDate(tx.date || new Date().toISOString().slice(0, 10));
+    setDate(tx.date || localDateKey());
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
 
   const cancelEdit = () => clearDraft();
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (saving) return;
     const errors = {};
     if (!desc.trim()) errors.desc = t("Hãy nhập mô tả.", "Please enter a description.");
     if (amount <= 0) errors.amount = t("Hãy nhập số tiền hợp lệ.", "Please enter a valid amount.");
@@ -537,24 +617,25 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
     }
     setFieldErrors({});
     setShakeField(null);
-    if (editingTx) {
-      onUpdateTransaction && onUpdateTransaction(editingTx.id, {
-        type: mode,
-        desc: desc.trim(),
-        amount,
-        cat: mode === "expense" ? cat : incomeCat,
-        date,
-      });
-      clearDraft();
-      return;
-    }
-    onAddTransaction({
+    setBtnSuccess(false);
+    const draft = {
       type: mode,
       desc: desc.trim(),
       amount,
       cat: mode === "expense" ? cat : incomeCat,
       date,
-    });
+    };
+    const accepted = editingTx
+      ? await submit(onUpdateTransaction, editingTx.id, draft)
+      : await submit(onAddTransaction, draft);
+    if (!accepted) {
+      setFieldErrors({ save: t("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again.") });
+      return;
+    }
+    if (editingTx) {
+      clearDraft();
+      return;
+    }
     setDesc("");
     setAmount(0);
     setJustAdded(true);
@@ -582,7 +663,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
             <div className="card-header" style={{ marginBottom: 14 }}>
               <div className="card-title">{editingTx ? t("Sửa giao dịch", "Edit transaction") : t("Thêm giao dịch", "Add transaction")}</div>
               {editingTx && (
-                <button className="btn btn-secondary tx-cancel-edit" onClick={cancelEdit}>
+                <button className="btn btn-secondary tx-cancel-edit" disabled={saving} onClick={cancelEdit}>
                   <Icons.x size={14} /> {t("Hủy", "Cancel")}
                 </button>
               )}
@@ -594,33 +675,17 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                 { id: "expense", label: t("Chi tiêu", "Expense"), icon: Icons.arrowUpRight, cls: "expense", btnStyle: { flex: 1, justifyContent: "center" } }
               ]}
               active={mode}
-              onChange={setMode}
+              onChange={next => { if (!saving) setMode(next); }}
               style={{ marginBottom: 14, width: "100%" }}
             />
 
-            <div className="tx-form-vertical">
-              <div className="quick-templates">
-                <div className="quick-template-head">
-                  <div className="quick-template-label">{t("Mẫu nhanh", "Quick templates")}</div>
-                  <div className="quick-template-tools">
-                    <button className="quick-template-tool" onClick={() => setShowTemplateModal(true)}>
-                      <Icons.pencil size={13} /> {t("Sửa", "Edit")}
-                    </button>
-                  </div>
-                </div>
-                <div className="quick-template-list">
-                  {quickTemplates.filter(tpl => tpl.type === mode).map(tpl => (
-                    <button
-                      key={tpl.id}
-                      className={"quick-template-btn " + tpl.type}
-                      onClick={() => applyTemplate(tpl)}
-                    >
-                      <span>{tpl.label || tpl.desc || t("Mẫu mới", "New template")}</span>
-                      <span className="num">{fmtShort(tpl.amount)}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <fieldset className="tx-form-vertical" disabled={saving} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
+              <QuickTemplatePicker
+                templates={quickTemplates}
+                type={mode}
+                onApply={applyTemplate}
+                onEdit={typeof onSaveQuickTemplates === "function" ? () => setShowTemplateModal(true) : null}
+              />
               <div className={"field tx-amount-field" + (fieldErrors.amount ? " field-error" : "") + (shakeField === "amount" ? " field-shake" : "")}>
                 <span className="field-label">{t("Số tiền", "Amount")}</span>
                 <MoneyInput value={amount} onChange={v => { setAmount(v); if (fieldErrors.amount) setFieldErrors(f => ({ ...f, amount: undefined })); }} />
@@ -664,14 +729,16 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                 />
                 {fieldErrors.desc && <span className="field-error-msg">{fieldErrors.desc}</span>}
               </div>
+              {fieldErrors.save && <span className="field-error-msg" role="alert">{fieldErrors.save}</span>}
               <button
+                disabled={saving}
                 className={"btn tx-submit-btn" + (btnSuccess ? " btn-success" : "")}
                 onClick={handleSubmit}
               >
                 {btnSuccess || editingTx ? <Icons.check size={15} /> : <Icons.plus size={15} />}
-                {editingTx ? t("Lưu thay đổi", "Save changes") : (btnSuccess ? t("Đã thêm!", "Added!") : t("Thêm giao dịch", "Add transaction"))}
+                {saving ? t("Đang lưu…", "Saving…") : editingTx ? t("Lưu thay đổi", "Save changes") : (btnSuccess ? t("Đã thêm!", "Added!") : t("Thêm giao dịch", "Add transaction"))}
               </button>
-            </div>
+            </fieldset>
           </div>
 
         </aside>
@@ -769,12 +836,12 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                               {mode === "income" ? "+" : "−"}{fmt(tx.amount)}
                             </span>
                             <div className="tx-actions">
-                              <button className="tx-edit" title={t("Sửa", "Edit")}
+                              <button className="tx-edit" disabled={saving} title={t("Sửa", "Edit")}
                                 onClick={() => startEdit(tx)}>
                                 <Icons.pencil size={14} />
                               </button>
-                              <button className="tx-delete" title={t("Xóa", "Delete")}
-                                onClick={() => onDeleteTransaction && onDeleteTransaction(tx.id)}>
+                              <button className="tx-delete" disabled={saving} title={t("Xóa", "Delete")}
+                                onClick={() => submit(onDeleteTransaction, tx.id)}>
                                 <Icons.trash size={14} />
                               </button>
                             </div>
@@ -793,14 +860,13 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
       {showCatModal && (
         <CategoryManagerModal
           usageCounts={catUsageCounts}
-          onSave={(list, renames, removed) => onSaveCategories && onSaveCategories(list, renames, removed)}
+          onSave={onSaveCategories}
           onClose={() => setShowCatModal(false)}
         />
       )}
       {showTemplateModal && (
         <QuickTemplateModal
           templates={quickTemplates}
-          normalize={normalizeQuickTemplate}
           onSave={onSaveQuickTemplates}
           onClose={() => setShowTemplateModal(false)}
           typeFilter={isPhoneViewport ? mode : null}

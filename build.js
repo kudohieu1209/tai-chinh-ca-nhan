@@ -22,6 +22,7 @@ const srcFiles = [
   'debts.jsx',
   'budget.jsx',
   'notes.jsx',
+  'note-draft.jsx',
   'settings.jsx',
   'app.jsx',
 ];
@@ -30,8 +31,7 @@ let jsx = '';
 for (const file of srcFiles) {
   const filePath = path.join(__dirname, 'src', file);
   if (!fs.existsSync(filePath)) {
-    console.warn('Missing: src/' + file);
-    continue;
+    throw new Error('Missing build input: src/' + file);
   }
   const content = fs.readFileSync(filePath, 'utf8');
   jsx += (jsx ? '\n\n' : '') + content;
@@ -42,7 +42,9 @@ for (const file of srcFiles) {
 const template = fs.readFileSync(path.join(__dirname, 'index.template.html'), 'utf8');
 
 // Replace placeholder
-const html = template.replace('<!-- {{JSX}} -->', jsx);
+const placeholder = '<!-- {{JSX}} -->';
+if (template.split(placeholder).length !== 2) throw new Error('Expected exactly one JSX placeholder in index.template.html');
+const html = template.replace(placeholder, () => jsx);
 
 // Ghi ra index.html
 fs.writeFileSync(path.join(__dirname, 'index.html'), html, 'utf8');

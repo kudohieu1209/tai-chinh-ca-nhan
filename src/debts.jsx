@@ -20,6 +20,15 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
   const [editErrors, setEditErrors] = useState({});
   const [shakeAdd, setShakeAdd] = useState(null);
   const [shakeEdit, setShakeEdit] = useState(null);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const trySave = async (write) => {
+    if (savePending.current) return false;
+    savePending.current = true;
+    setSaving(true);
+    try { return await write() === true; }
+    finally { savePending.current = false; setSaving(false); }
+  };
 
   const filtered = useMemo(() => {
     if (filter === "all")    return debts;
@@ -35,7 +44,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
   const oweCount  = debts.filter(d => d.type === "owe"  && !d.settled).length;
   const owedCount = debts.filter(d => d.type === "lend" && !d.settled).length;
 
-  const handleAdd = () => {
+  const handleAdd = async () => {
     const errors = {};
     if (!name.trim()) errors.name = t("Hãy nhập tên người.", "Please enter a person's name.");
     if (amt <= 0) errors.amt = t("Hãy nhập số tiền hợp lệ.", "Please enter a valid amount.");
@@ -46,7 +55,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
       setTimeout(() => setShakeAdd(null), 500);
       return;
     }
-    onAddDebt({ name: name.trim(), amount: amt, type, note: note.trim(), settled: false });
+    if (!await trySave(() => onAddDebt({ name: name.trim(), amount: amt, type, note: note.trim(), settled: false }))) return;
     setName(""); setAmt(0); setNote("");
     setAddErrors({});
   };
@@ -69,7 +78,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
     setEditErrors({});
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!editingDebt) return;
     const errors = {};
     if (!editName.trim()) errors.name = t("Hãy nhập tên người.", "Please enter a person's name.");
@@ -81,12 +90,12 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
       setTimeout(() => setShakeEdit(null), 500);
       return;
     }
-    onUpdateDebt && onUpdateDebt(editingDebt.id, {
+    if (!onUpdateDebt || !await trySave(() => onUpdateDebt(editingDebt.id, {
       name: editName.trim(),
       amount: editAmt,
       type: editType,
       note: editNote.trim(),
-    });
+    }))) return;
     cancelEdit();
   };
 
@@ -163,7 +172,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
           <input className="input" type="text" placeholder={t("Không bắt buộc", "Optional")}
             value={note} onChange={e => setNote(e.target.value)} />
         </div>
-        <button className="btn" style={{ height: 38, width: "100%" }} onClick={handleAdd}>
+        <button className="btn" style={{ height: 38, width: "100%" }} disabled={saving} onClick={handleAdd}>
           <Icons.plus size={14} /> {t("Thêm", "Add")}
         </button>
       </div>
@@ -213,7 +222,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                       </select>
                       <input className="input" type="text" value={editNote} onChange={e => setEditNote(e.target.value)} placeholder={t("Ghi chú", "Note")} />
                       <div className="debt-actions">
-                        <button className="btn" style={{ padding: "8px 12px", fontSize: 12 }} onClick={saveEdit}>{t("Lưu", "Save")}</button>
+                        <button className="btn" style={{ padding: "8px 12px", fontSize: 12 }} disabled={saving} onClick={saveEdit}>{t("Lưu", "Save")}</button>
                         <button className="btn-secondary btn" style={{ padding: "8px 12px", fontSize: 12 }} onClick={cancelEdit}>{t("Hủy", "Cancel")}</button>
                       </div>
                     </div>
