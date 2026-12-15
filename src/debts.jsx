@@ -38,6 +38,12 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
     return debts;
   }, [filter, debts]);
 
+  // A deleted/settled record may no longer pass the active filter. Keep only
+  // its draft visible until Cancel; totals still use the actual ledger.
+  const editingCurrent = editingDebt && debts.find(d => d.id === editingDebt.id);
+  const visible = editingDebt && !filtered.some(d => d.id === editingDebt.id)
+    ? [editingDebt, ...filtered] : filtered;
+
   const openOwe  = debts.filter(d => d.type === "owe"  && !d.settled).reduce((s, d) => s + d.amount, 0);
   const openOwed = debts.filter(d => d.type === "lend" && !d.settled).reduce((s, d) => s + d.amount, 0);
   const paidCount = debts.filter(d => d.settled).length;
@@ -95,7 +101,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
       amount: editAmt,
       type: editType,
       note: editNote.trim(),
-    }))) return;
+    }, editingDebt))) return;
     cancelEdit();
   };
 
@@ -195,11 +201,11 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
 
       {/* === List === */}
       <div className="card" style={{ padding: 14 }}>
-        {filtered.length === 0 ? (
+        {visible.length === 0 ? (
           <Empty icon="inbox" title={t("Không có khoản nợ", "No debts")} text={t("Tuyệt! Bạn đang sạch nợ.", "Nice! You're debt-free.")} />
         ) : (
           <div className="debt-list">
-            {filtered.map(d => {
+            {visible.map(d => {
               const initials = d.name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
               const color = debtColor(d.name);
               const isPaid = !!d.settled;
@@ -207,6 +213,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
               if (isEditing) {
                 return (
                   <div className="debt-edit-item" key={d.id}>
+                    {!saving && <LedgerDraftWarning original={editingDebt} current={editingCurrent} />}
                     <div className={"debt-edit-grid" + (editErrors.name || editErrors.amt ? " has-error" : "")}>
                       <div className={"debt-edit-cell" + (editErrors.name ? " field-error" : "") + (shakeEdit === "name" ? " field-shake" : "")}>
                         <input className="input" type="text" value={editName} onChange={e => { if (editErrors.name) setEditErrors(f => ({ ...f, name: undefined })); setEditName(e.target.value); }} />
@@ -246,7 +253,7 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                       <span className="debt-status-pill paid">
                         <Icons.check size={10} style={{ verticalAlign: "middle" }} /> {t("Xong", "Done")}
                       </span>
-                      <button className="btn-secondary btn debt-small-btn" onClick={() => onReopenDebt && onReopenDebt(d.id)}>
+                      <button className="btn-secondary btn debt-small-btn" onClick={() => onReopenDebt && onReopenDebt(d.id, d)}>
                         {t("Mở lại", "Reopen")}
                       </button>
                       <button className="debt-icon-btn" title={t("Sửa", "Edit")} onClick={() => startEdit(d)}>
@@ -255,14 +262,14 @@ function Debts({ debts, onAddDebt, onUpdateDebt, onDeleteDebt, onSettleDebt, onR
                     </div>
                   ) : (
                     <div className="debt-actions">
-                      <button className="btn-secondary btn debt-small-btn" onClick={() => onSettleDebt && onSettleDebt(d.id)}>
+                      <button className="btn-secondary btn debt-small-btn" onClick={() => onSettleDebt && onSettleDebt(d.id, d)}>
                         {d.type === "owe" ? t("Trả", "Pay") : t("Thu", "Collect")}
                       </button>
                       <button className="debt-icon-btn" title={t("Sửa", "Edit")} onClick={() => startEdit(d)}>
                         <Icons.pencil size={13} />
                       </button>
                       <button className="tx-delete" title={t("Xóa", "Delete")}
-                        onClick={() => onDeleteDebt && onDeleteDebt(d.id)}
+                        onClick={() => onDeleteDebt && onDeleteDebt(d.id, d)}
                         style={{ opacity: 1, width: 28, height: 28 }}>
                         <Icons.trash size={13} />
                       </button>

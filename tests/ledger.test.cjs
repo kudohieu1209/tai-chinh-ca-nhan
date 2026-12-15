@@ -74,10 +74,15 @@ test('existing empty document wins over legacy and stale data, even during first
 
 test('only a missing document can initialize, and only a verified owner reads legacy', async () => {
   const ledger = makeLedger();
-  for (const [owner, emailVerified] of [[false, true], [true, false], [true, true]]) {
+  for (const [owner, emailVerified] of [[false, false], [false, true], [true, false], [true, true]]) {
     const migrate = owner && emailVerified;
     const s = session(undefined, { transactions: [a] });
     await ledger.initializeLedger(s, { uid: 'u1', owner, emailVerified });
+    if (owner && !emailVerified) {
+      assert.deepEqual(s.reads, []);
+      assert.deepEqual(s.writes, []);
+      continue;
+    }
     assert.equal(s.writes.length, 1);
     assert.equal(s.reads.length, migrate ? 2 : 1);
     assert.deepEqual(s.writes[0].transactions, migrate ? [a] : []);

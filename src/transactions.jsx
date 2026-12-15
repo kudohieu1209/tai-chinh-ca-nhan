@@ -41,12 +41,28 @@ function useLedgerForm() {
   return { saving, submit };
 }
 
-// ====== CategoryManagerModal — add / rename / recolor / delete categories ======
-function CategoryManagerModal({ usageCounts, onSave, onClose }) {
+// A listener update does not replace the user's draft. Show this in the
+// editor as well as the page warning, since a modal can hide the latter.
+function LedgerDraftWarning({ original, current }) {
   const t = useT();
-  const [rows, setRows] = useState(() =>
+  if (JSON.stringify(original) === JSON.stringify(current)) return null;
+  return (
+    <div role="alert" className="modal-error">
+      {t("Dữ liệu đã thay đổi. Bản sửa vẫn ở đây. Hãy sao chép phần cần giữ, rồi hủy và mở lại để xem bản mới.",
+         "Data changed. Your draft is still here. Copy what you need, then cancel and reopen to review the latest version.")}
+    </div>
+  );
+}
+
+// ====== CategoryManagerModal — add / rename / recolor / delete categories ======
+function CategoryManagerModal({ categories, quickTemplates, usageCounts, onSave, onClose }) {
+  const t = useT();
+  const [original] = useState(categories);
+  const [originalTemplates] = useState(quickTemplates);
+  const [initialRows] = useState(() =>
     Object.values(CATEGORIES).map(c => ({ key: c.name, name: c.name, emoji: c.emoji, color: c.color }))
   );
+  const [rows, setRows] = useState(initialRows);
   const [paletteIdx, setPaletteIdx] = useState(null);
   const [error, setError] = useState("");
   const { saving, submit } = useLedgerForm();
@@ -83,8 +99,8 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
   };
 
   const keptKeys = new Set(rows.filter(r => r.key).map(r => r.key));
-  const removedInUse = Object.keys(CATEGORIES)
-    .filter(name => !keptKeys.has(name) && (usageCounts[name] || 0) > 0);
+  const removed = initialRows.map(r => r.key).filter(name => !keptKeys.has(name));
+  const removedInUse = removed.filter(name => (usageCounts[name] || 0) > 0);
   const movedCount = removedInUse.reduce((s, name) => s + usageCounts[name], 0);
 
   const handleSave = async () => {
@@ -93,11 +109,10 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
     const names = cleaned.map(r => r.name);
     if (new Set(names).size !== names.length) { setError(t("Tên danh mục bị trùng nhau", "Category names must be unique")); return; }
     if (names.includes("Thu nhập")) { setError(t("“Thu nhập” là tên dành riêng, không dùng cho danh mục chi", "“Thu nhập” (Income) is reserved and can't be used for an expense category")); return; }
-    const renames = {};
+    const renames = Object.create(null);
     cleaned.forEach(r => { if (r.key && r.key !== r.name) renames[r.key] = r.name; });
-    const removed = Object.keys(CATEGORIES).filter(name => !keptKeys.has(name));
     const list = cleaned.map(({ name, emoji, color }) => ({ name, emoji: emoji || "📦", color }));
-    if (await submit(onSave, list, renames, removed)) onClose();
+    if (await submit(onSave, list, renames, removed, original, originalTemplates)) onClose();
     else setError(t("Chưa lưu được danh mục. Hãy thử lại.", "Couldn't save categories. Try again."));
   };
 
@@ -119,6 +134,7 @@ function CategoryManagerModal({ usageCounts, onSave, onClose }) {
         </>
       }
     >
+      {!saving && <LedgerDraftWarning original={original} current={categories} />}
       <fieldset disabled={saving} className="cat-editor" style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
         {rows.map((r, idx) => {
           const locked = r.key && lockedSet.has(r.key);
@@ -245,9 +261,11 @@ function QuickTemplatePicker({ templates, type, onApply, onEdit }) {
   );
 }
 
-function QuickTemplateModal({ templates, onSave, onClose, typeFilter = null }) {
+function QuickTemplateModal({ templates, categories, onSave, onClose, typeFilter = null }) {
   const t = useT();
-  const [rows, setRows] = useState(() => quickTemplateRows(templates)
+  const [original] = useState(templates);
+  const [originalCategories] = useState(categories);
+  const [rows, setRows] = useState(() => quickTemplateRows(original)
     .filter(tpl => !typeFilter || tpl.type === typeFilter)
   );
   const [error, setError] = useState("");
@@ -282,7 +300,7 @@ function QuickTemplateModal({ templates, onSave, onClose, typeFilter = null }) {
   };
   const addRow = () => {
     setError("");
-    const id = `tpl-${Date.now()}`;
+    const id = `tpl-${newLedgerId()}`;
     pendingFocusId.current = id;
     const type = typeFilter || "expense";
     setRows(rs => [...rs, {
@@ -306,7 +324,7 @@ function QuickTemplateModal({ templates, onSave, onClose, typeFilter = null }) {
       return;
     }
     setError("");
-    if (await submit(onSave, mergeTemplateRows(templates, rows, typeFilter))) {
+    if (await submit(onSave, mergeTemplateRows(original, rows, typeFilter), original, originalCategories)) {
       onClose();
       return;
     }
@@ -332,6 +350,7 @@ function QuickTemplateModal({ templates, onSave, onClose, typeFilter = null }) {
         </>
       }
     >
+      {!saving && <LedgerDraftWarning original={[original, originalCategories]} current={[templates, categories]} />}
       {error && <div className="modal-error" role="alert">{error}</div>}
       {rows.length === 0 ? (
         <Empty icon="inbox" title={t("Chưa có mẫu nào", "No templates yet")} text={t("Bấm Thêm để tạo mẫu đầu tiên", "Tap Add to create your first one")} />
@@ -450,7 +469,7 @@ function SortDropdown({ value, onChange }) {
   );
 }
 
-function Transactions({ transactions, allTransactions = [], quickTemplates = [], onSaveQuickTemplates, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveCategories, monthLabel, onMonthChange }) {
+function Transactions({ transactions, allTransactions = [], categories = [], quickTemplates = [], onSaveQuickTemplates, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveCategories, monthLabel, onMonthChange }) {
   const t = useT();
   const isPhoneViewport = typeof window !== "undefined" && window.matchMedia("(max-width: 520px)").matches;
   const [mode, setMode] = useState("expense");
@@ -560,7 +579,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
 
   // Keep form/filter selections valid after categories are renamed or deleted
   useEffect(() => {
-    if (!CATEGORIES[cat]) setCat(Object.keys(CATEGORIES)[0] || "Khác");
+    if (!editingTx && !CATEGORIES[cat]) setCat(Object.keys(CATEGORIES)[0] || "Khác");
     if (categoryFilter !== "all" && !CATEGORIES[categoryFilter]) setCategoryFilter("all");
   });
 
@@ -626,7 +645,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
       date,
     };
     const accepted = editingTx
-      ? await submit(onUpdateTransaction, editingTx.id, draft)
+      ? await submit(onUpdateTransaction, editingTx.id, draft, editingTx)
       : await submit(onAddTransaction, draft);
     if (!accepted) {
       setFieldErrors({ save: t("Chưa lưu được giao dịch. Hãy thử lại.", "Couldn't save transaction. Try again.") });
@@ -729,6 +748,9 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                 />
                 {fieldErrors.desc && <span className="field-error-msg">{fieldErrors.desc}</span>}
               </div>
+              {editingTx && !saving && (
+                <LedgerDraftWarning original={editingTx} current={allTransactions.find(tx => tx.id === editingTx.id)} />
+              )}
               {fieldErrors.save && <span className="field-error-msg" role="alert">{fieldErrors.save}</span>}
               <button
                 disabled={saving}
@@ -841,7 +863,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
                                 <Icons.pencil size={14} />
                               </button>
                               <button className="tx-delete" disabled={saving} title={t("Xóa", "Delete")}
-                                onClick={() => submit(onDeleteTransaction, tx.id)}>
+                                onClick={() => submit(onDeleteTransaction, tx.id, tx)}>
                                 <Icons.trash size={14} />
                               </button>
                             </div>
@@ -859,6 +881,8 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
 
       {showCatModal && (
         <CategoryManagerModal
+          categories={categories}
+          quickTemplates={quickTemplates}
           usageCounts={catUsageCounts}
           onSave={onSaveCategories}
           onClose={() => setShowCatModal(false)}
@@ -866,6 +890,7 @@ function Transactions({ transactions, allTransactions = [], quickTemplates = [],
       )}
       {showTemplateModal && (
         <QuickTemplateModal
+          categories={categories}
           templates={quickTemplates}
           onSave={onSaveQuickTemplates}
           onClose={() => setShowTemplateModal(false)}

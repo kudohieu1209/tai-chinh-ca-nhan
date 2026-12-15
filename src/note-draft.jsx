@@ -30,20 +30,35 @@ function useNoteDraft({ uid, loaded, source, notes, commit }) {
   const pending = useRef(null);
   const timer = useRef(null);
   const saving = useRef(null);
+  const awaitingSnapshot = useRef(null);
+  const generation = useRef(0);
   live.current = { uid, loaded, source, notes, commit };
 
   useEffect(() => {
-    clearTimeout(timer.current);
+    saving.current = null;
+    awaitingSnapshot.current = null;
     pending.current = uid ? readNoteDraft(uid) : null;
     renderDraft(pending.current);
     setStatus(pending.current ? "local" : "saved");
-    return () => clearTimeout(timer.current);
+    return () => {
+      generation.current++;
+      clearTimeout(timer.current);
+    };
   }, [uid]);
 
-  function setDraft(value) {
-    pending.current = value;
-    renderDraft(value);
-    return writeNoteDraft(uid, value);
+  // A transaction can resolve before the canonical listener catches up.
+  // Keep a second edit (even an undo) until that specific snapshot arrives.
+  useEffect(() => {
+    const ack = awaitingSnapshot.current;
+    if (!ack || ack.uid !== uid || !loaded || source !== "remote" || notes === ack.base) return;
+    awaitingSnapshot.current = null;
+    if (notes === ack.value && pending.current?.base === notes) schedule();
+  }, [uid, loaded, source, notes]);
+
+  function setDraft(row) {
+    pending.current = row;
+    renderDraft(row);
+    return writeNoteDraft(uid, row);
   }
 
   function schedule() {
@@ -52,20 +67,18 @@ function useNoteDraft({ uid, loaded, source, notes, commit }) {
   }
 
   async function flush() {
-    clearTimeout(timer.current);
     const current = live.current;
     const row = pending.current;
-    if (!row || !current.uid || row.uid !== current.uid || !current.loaded || current.source !== "remote") return;
-    if (saving.current?.uid === row.uid) return;
+    if (!uid || uid !== current.uid || !current.loaded || current.source !== "remote") return false;
+    if (!row || row.uid !== uid || saving.current || awaitingSnapshot.current) return false;
+    clearTimeout(timer.current);
     if (row.value === current.notes) {
       setDraft(null);
       setStatus("saved");
-      return;
+      return true;
     }
-    if (row.base !== current.notes) {
-      setStatus("error");
-      return;
-    }
+    if (row.base !== current.notes) return false; // Resolve explicitly, never silently rebase.
+    const session = generation.current;
     saving.current = row;
     setStatus("saving");
     let ok = false;
@@ -76,36 +89,69 @@ function useNoteDraft({ uid, loaded, source, notes, commit }) {
     } finally {
       if (saving.current === row) saving.current = null;
     }
-    if (live.current.uid !== row.uid) return;
+    if (live.current.uid !== uid || generation.current !== session) return false;
     if (!ok) {
       setStatus("error");
-      return;
+      return false;
     }
     const newest = pending.current;
-    if (newest?.uid === row.uid && newest.value !== row.value) {
-      setDraft({ ...newest, base: row.value });
-      setStatus("local");
-      schedule();
+    if (newest?.uid === uid && newest.value !== row.value) {
+      // Only advance over our own confirmed write, never over another device's edit.
+      const cached = setDraft({ ...newest, base: row.value });
+      setStatus(cached ? "local" : "error");
+      if (live.current.notes === row.base) awaitingSnapshot.current = row;
+      else schedule();
     } else {
       setDraft(null);
       setStatus("saved");
     }
-  }
-
-  function edit(value) {
-    if (!uid || !loaded || live.current.uid !== uid) return false;
-    const previous = pending.current?.uid === uid ? pending.current : null;
-    const ok = setDraft({ uid, value, base: previous?.base ?? notes });
-    setStatus(ok ? "local" : "error");
-    if (source === "remote") schedule();
     return true;
   }
 
+  function edit(value, { base, immediate = false, hold = false } = {}) {
+    if (!uid || !loaded || live.current.uid !== uid || !live.current.loaded) return false;
+    const previous = pending.current?.uid === uid ? pending.current : null;
+    // Dialog callers supply a snapshot from when the editor opened, not when Save was clicked.
+    const row = { uid, value, base: base ?? previous?.base ?? notes };
+    clearTimeout(timer.current);
+    const cached = setDraft(row);
+    setStatus(cached ? "local" : "error");
+    if (hold || live.current.source !== "remote") return cached;
+    if (immediate) return flush();
+    schedule();
+    return true;
+  }
+
+  // Both choices apply only to the server copy the user actually reviewed.
+  // A later server revision must be reviewed again, including during the CAS.
+  function choose(choice, value) {
+    const current = live.current;
+    if (!uid || current.uid !== uid || !current.loaded || current.source !== "remote"
+        || current.notes !== notes || saving.current || awaitingSnapshot.current) return false;
+    if (choice === "mine") return edit(value, { base: notes, immediate: true });
+    if (choice !== "server") return false;
+    clearTimeout(timer.current);
+    if (!writeNoteDraft(uid, null)) {
+      setStatus("error");
+      return false;
+    }
+    pending.current = null;
+    renderDraft(null);
+    setStatus("saved");
+    return true;
+  }
+
+  const row = draft?.uid === uid ? draft : null;
+  const online = !!uid && loaded && source === "remote";
+  const waiting = online && awaitingSnapshot.current?.uid === uid && awaitingSnapshot.current.base === notes;
+  const conflict = !!row && online && !waiting && row.base !== notes && row.value !== notes
+    && saving.current?.value !== notes;
   return {
-    notes: draft && draft.uid === uid ? draft.value : notes,
+    notes: row?.value ?? notes,
+    noteSync: { canonical: waiting ? awaitingSnapshot.current.value : notes, base: row?.base ?? notes, online, conflict, choose },
     onSaveNotes: edit,
-    onRetryNotes: flush,
-    notesStatus: status,
+    onRetryNotes: online && !waiting ? flush : null,
+    notesStatus: conflict ? "conflict" : waiting ? "saving" : status,
     notesReadOnly: !uid || !loaded,
   };
 }

@@ -19,7 +19,7 @@ Các file cần ở root để app chạy:
 ## Đồng bộ và kiểm thử
 
 - Giao dịch, nợ, ngân sách và mục tiêu chỉ ghi khi có kết nối được xác nhận. Thiết bị mất mạng có thể xem bản sao đã xác nhận và viết bản nháp ghi chú riêng theo tài khoản, nhưng bản sao không tự ghi đè dữ liệu máy chủ.
-- Nếu hai thiết bị sửa cùng bản ghi, thao tác đến sau có thể báo xung đột; tải dữ liệu mới và kiểm tra lại trước khi lưu. Không tự ghép giao dịch đã xóa hoặc bút toán cũ không xác định rõ thuộc khoản nợ nào.
+- Nếu hai thiết bị sửa cùng bản ghi, FinTrack từ chối lưu từ biểu mẫu cũ. So lại dữ liệu trên máy chủ trước khi làm lại thay đổi. Với ghi chú, ứng dụng giữ bản nháp và cho bạn chọn bản nào sẽ giữ khi cả hai thiết bị đã sửa. Không tự ghép giao dịch đã xóa hoặc bút toán cũ không xác định rõ thuộc khoản nợ nào.
 - `npm test` chạy các kiểm thử nghiệp vụ bằng dữ liệu giả, không gọi Firebase. `npm run build` tạo các bản HTML cho web và Capacitor.
 
 ## Phát triển

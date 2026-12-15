@@ -267,9 +267,25 @@ function mergeLedgerRows(previous, desired, remote, key) {
   return [...added, ...retained];
 }
 
+const LEDGER_ROW_KEYS = { transactions: "id", debts: "id", goals: "id", budgets: "cat" };
+
+function expectLedgerRow(field, key, original) {
+  return { expected: { row: { field, key, original } } };
+}
+
+// A listener can replace the React state while an editor is open. Check the
+// exact row shown at open (null for a new row), not the whole collection.
+function assertLedgerRow(data, { field, key, original }) {
+  const by = LEDGER_ROW_KEYS[field];
+  const matches = data[field].filter(r => String(r[by]) === String(key));
+  if (matches.length > 1 || JSON.stringify(matches[0] ?? null) !== JSON.stringify(original)) {
+    throw ledgerConflict();
+  }
+}
+
 function ledgerPatch(before, changes, remote) {
   const patch = {};
-  const keys = { transactions: "id", debts: "id", goals: "id", budgets: "cat" };
+  const keys = LEDGER_ROW_KEYS;
   // Category renames/removals cover all transactions and budgets. Reject a
   // concurrent structural change rather than leaving dangling category names.
   const guarded = changes.categories ? ["categories", "transactions", "budgets"]
@@ -297,33 +313,77 @@ async function writeLedger(session, before, changes, expected = {}) {
     const current = await tx.get(doc);
     if (!active() || !session.writable || !current.exists) throw ledgerConflict();
     const remote = normalizeLedger(current.data());
-    // A debounced editor can supply the value at the start of its draft,
-    // even if the listener has subsequently delivered a different value.
-    for (const [field, original] of Object.entries(expected)) {
+    // Recheck on every Firestore retry, even when the desired value happens
+    // to equal a newer listener snapshot and the ordinary diff would be empty.
+    const { row, ...fields } = expected;
+    if (row) {
+      assertLedgerRow(before, row);
+      assertLedgerRow(remote, row);
+    }
+    for (const [field, original] of Object.entries(fields)) {
       if (JSON.stringify(remote[field]) !== JSON.stringify(original)) throw ledgerConflict();
     }
-    const patch = ledgerPatch({ ...before, ...expected }, changes, remote);
+    const patch = ledgerPatch({ ...before, ...fields }, changes, remote);
     if (Object.keys(patch).length) tx.update(doc, patch);
   });
+}
+
+// A blank document would permanently mask the old ledger after verification.
+function ownerNeedsVerification(user) {
+  return isOwnerUser(user) && user.emailVerified !== true;
 }
 
 // Only initialize a confirmed missing document. A concurrent first login may
 // already have created it by the time this transaction is retried.
 async function initializeLedger(session, user) {
   const { db, doc, active } = session;
+  if (ownerNeedsVerification(user)) return;
   return db.runTransaction(async tx => {
     if (!active()) return;
     const current = await tx.get(doc);
-    if (!active() || current.exists) return;
+    if (!active() || current.exists || ownerNeedsVerification(user)) return;
     const legacy = isOwnerUser(user) && user.emailVerified === true
       ? await tx.get(db.collection("fintrack").doc("hiewu")) : null;
-    if (!active()) return;
+    if (!active() || ownerNeedsVerification(user)) return;
     const initial = legacy?.exists ? normalizeLedger(legacy.data()) : blankData();
     tx.set(doc, {
       ...initial, ownerUid: user.uid, ownerEmail: user.email || "",
       migratedFrom: legacy?.exists ? "fintrack/hiewu" : "blank",
+      ...(legacy ? { legacyChecked: true } : {}),
       createdAt: firebase.firestore.FieldValue.serverTimestamp(),
     });
+  });
+}
+
+// Recognize only the old, exact blank bootstrap shape. Never infer eligibility
+// from an empty transaction list, a normalized snapshot or a local cache.
+function isLegacyBlank(raw, user) {
+  if (!isOwnerUser(user) || !user.uid || raw?.ownerUid !== user.uid ||
+      normalizedEmail({ email: raw.ownerEmail }) !== normalizedEmail(user) ||
+      raw.migratedFrom !== "blank" || raw.createdAt == null) return false;
+  const fields = Object.keys(blankData());
+  const allowed = new Set([...fields, "ownerUid", "ownerEmail", "migratedFrom", "createdAt"]);
+  return Object.keys(raw).every(key => allowed.has(key)) && fields.every(key =>
+    key === "notes" ? raw[key] === "" : Array.isArray(raw[key]) && raw[key].length === 0
+  );
+}
+
+// Explicit Settings action only; a remote edit or account switch cancels it.
+async function importLegacyBlank(session, user) {
+  const { db, doc } = session;
+  const allowed = () => session.active() && session.writable && session.uid === user.uid &&
+    isOwnerUser(user) && user.emailVerified === true;
+  return db.runTransaction(async tx => {
+    if (!allowed()) throw ledgerConflict();
+    const current = await tx.get(doc);
+    if (!allowed() || !current.exists || !isLegacyBlank(current.data(), user)) throw ledgerConflict();
+    const legacy = await tx.get(db.collection("fintrack").doc("hiewu"));
+    if (!allowed()) throw ledgerConflict();
+    if (!legacy.exists) return false;
+    const data = normalizeLedger(legacy.data());
+    if (!Object.values(data).some(value => value.length)) return false;
+    tx.update(doc, { ...data, migratedFrom: "fintrack/hiewu", legacyChecked: true });
+    return true;
   });
 }
 
@@ -391,12 +451,79 @@ function getMonthlyBalance(transactions, viewYear, viewMonth) {
   };
 }
 
+function LegacyLedgerPrompt({ user, session, missing, onRetry }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const verify = ownerNeedsVerification(user);
+  const run = async action => {
+    if (busy || !session?.active()) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      if (action === "send") {
+        await user.sendEmailVerification();
+        setMessage(t("Đã gửi liên kết. Hãy mở email rồi kiểm tra lại.", "Open the link in your email, then check again."));
+      } else if (action === "retry") {
+        // Firebase can mutate the same User object without another sign-in.
+        await user.reload();
+        if (!session.active()) return;
+        if (ownerNeedsVerification(user)) {
+          setMessage(t("Email chưa được xác minh.", "Email not yet verified."));
+          return;
+        }
+        await user.getIdToken(true);
+        if (session.active()) onRetry();
+      } else if (action === "import" && confirmed) {
+        const copied = await importLegacyBlank(session, user);
+        if (!copied) setMessage(t("Không có dữ liệu cũ để nhập.", "There is no previous data to import."));
+      }
+    } catch {
+      setMessage(t("Chưa hoàn tất. Hãy kiểm tra kết nối và thử lại.", "Could not complete this step. Check your connection and retry."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className={missing ? "auth-card" : "card"} style={missing ? undefined : { margin: 16, padding: 16 }}>
+      <div className="auth-form">
+        <strong>{t("Dữ liệu tài chính cũ", "Previous financial data")}</strong>
+        {verify ? (
+          <>
+            <p>{t("Xác minh email để FinTrack kiểm tra sổ cũ trước khi nhập dữ liệu.", "Verify your email so FinTrack can check your previous ledger before importing data.")}</p>
+            <button className="btn auth-submit" disabled={busy} onClick={() => run("send")}>{t("Gửi email xác minh", "Send verification email")}</button>
+            <button className="btn btn-secondary auth-submit" disabled={busy} onClick={() => run("retry")}>{t("Kiểm tra lại", "Check again")}</button>
+          </>
+        ) : missing ? (
+          <>
+            <p>{t("Chưa đọc được sổ cũ. FinTrack chưa tạo sổ mới.", "Could not check the previous ledger. No new ledger has been created.")}</p>
+            <button className="btn auth-submit" disabled={busy} onClick={() => run("retry")}>{t("Thử lại", "Retry")}</button>
+          </>
+        ) : (
+          <>
+            <label>
+              <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />{" "}
+              {t("Tôi muốn sao chép dữ liệu từ sổ cũ vào sổ trống này. Sổ cũ sẽ được giữ nguyên.", "Copy my previous data into this empty ledger. The original will be kept intact.")}
+            </label>
+            <button className="btn auth-submit" disabled={busy || !confirmed} onClick={() => run("import")}>{t("Nhập sổ cũ", "Import previous ledger")}</button>
+          </>
+        )}
+        {message && <p role="status">{message}</p>}
+        {missing && <button type="button" className="btn btn-secondary" onClick={appSignOut}>{t("Đăng xuất", "Log out")}</button>}
+      </div>
+    </section>
+  );
+}
+
 function App() {
   const [ledger, setLedger] = useState(blankData);
   const { transactions: allTransactions, debts, budgets, goals, notes, quickTemplates } = ledger;
   const [loadedUid, setLoadedUid] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState(null);
+  const [legacyPrompt, setLegacyPrompt] = useState(null);
+  const [legacyRetry, setLegacyRetry] = useState(0);
   const ledgerSession = useRef(null);
   const [dataSource, setDataSource] = useState("local");
   const [writeError, setWriteError] = useState("");
@@ -442,6 +569,7 @@ function App() {
     return auth.onAuthStateChanged(user => {
       if (ledgerSession.current?.uid !== user?.uid) {
         ledgerSession.current = null;
+        setLegacyPrompt(null);
         setLoadedUid(null);
         setLedger(blankData());
         setPage("overview");
@@ -463,8 +591,9 @@ function App() {
     let initializing = false;
     let seenDocument = false;
 
-    const display = (data, live) => {
+    const display = (data, live, raw) => {
       if (!active()) return;
+      setLegacyPrompt(live && isLegacyBlank(raw, user) ? "recover" : null);
       session.writable = live;
       setCategories(data.categories);
       setCatsVersion(v => v + 1);
@@ -487,7 +616,8 @@ function App() {
       if (snap.exists) {
         seenDocument = true;
         try {
-          display(normalizeLedger(snap.data()), true);
+          const raw = snap.data();
+          display(normalizeLedger(raw), true, raw);
         } catch {
           fallback();
         }
@@ -499,12 +629,19 @@ function App() {
         fallback();
         return;
       }
+      if (ownerNeedsVerification(user)) {
+        setLegacyPrompt("missing");
+        return;
+      }
       if (initializing) return;
       initializing = true;
       try {
         await initializeLedger(session, user);
       } catch {
-        if (active() && !seenDocument) fallback();
+        if (active() && !seenDocument) {
+          if (isOwnerUser(user)) setLegacyPrompt("missing");
+          else fallback();
+        }
       } finally {
         initializing = false;
       }
@@ -513,7 +650,7 @@ function App() {
       if (ledgerSession.current === session) ledgerSession.current = null;
       unsub();
     };
-  }, [authReady, authUser?.uid, authUser?.email]);
+  }, [authReady, authUser?.uid, authUser?.email, authUser?.emailVerified, legacyRetry]);
 
   // Never label unacknowledged edits as synced or turn a stale cache into
   // a replacement document. The listener alone updates the visible ledger.
@@ -545,20 +682,22 @@ function App() {
       setWriteError("debt");
       return false;
     }
+    if (!tx) setWriteError("conflict");
     return !!tx;
   }, [allTransactions, debts]);
 
-  const updateTransaction = useCallback((id, patch) => {
+  const updateTransaction = useCallback((id, patch, original) => {
     if (!canEditTransaction(id)) return false;
     const transactions = allTransactions.map(t => (
       t.id === id ? { ...t, ...patch, amount: Number(patch.amount) || t.amount } : t
     ));
-    return commitLedger({ transactions });
+    return commitLedger({ transactions }, expectLedgerRow("transactions", id, original));
   }, [allTransactions, canEditTransaction, commitLedger]);
 
-  const deleteTransaction = useCallback(id => {
+  const deleteTransaction = useCallback((id, original) => {
     if (!canEditTransaction(id)) return false;
-    return commitLedger({ transactions: allTransactions.filter(t => t.id !== id) });
+    return commitLedger({ transactions: allTransactions.filter(t => t.id !== id) },
+      expectLedgerRow("transactions", id, original));
   }, [allTransactions, canEditTransaction, commitLedger]);
 
   // ── Debt CRUD: the debt and its posting always commit together. ──
@@ -566,35 +705,36 @@ function App() {
     return commitLedger({ debts: [...debts, { ...debt, id: newLedgerId() }] });
   }, [debts, commitLedger]);
 
-  const deleteDebt = useCallback(id => {
+  const deleteDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
-    if (!debt) return false;
+    if (!debt) { setWriteError("conflict"); return false; }
     return commitLedger({
       debts: debts.filter(d => d.id !== id),
       transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
-    });
+    }, expectLedgerRow("debts", id, original ?? debt));
   }, [allTransactions, debts, commitLedger]);
 
-  const updateDebt = useCallback((id, patch) => {
+  const updateDebt = useCallback((id, patch, original) => {
     const current = debts.find(d => d.id === id);
-    if (!current) return false;
+    if (!current) { setWriteError("conflict"); return false; }
     const updated = { ...current, ...patch, amount: Number(patch.amount) || current.amount };
     const transactions = allTransactions.map(t => isDebtSettlementTransactionForDebt(t, current)
       ? { ...t, ...debtSettlementTransaction(updated), id: t.id, date: t.date || localDateKey(updated.paidDate) }
       : t);
-    return commitLedger({ debts: debts.map(d => d.id === id ? updated : d), transactions });
+    return commitLedger({ debts: debts.map(d => d.id === id ? updated : d), transactions },
+      expectLedgerRow("debts", id, original));
   }, [allTransactions, debts, commitLedger]);
 
-  const reopenDebt = useCallback(id => {
+  const reopenDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
     if (!debt?.settled) return false;
     return commitLedger({
       debts: debts.map(d => d.id === id ? { ...d, settled: false, paidDate: null } : d),
       transactions: allTransactions.filter(t => !isDebtSettlementTransactionForDebt(t, debt)),
-    });
+    }, expectLedgerRow("debts", id, original ?? debt));
   }, [allTransactions, debts, commitLedger]);
 
-  const settleDebt = useCallback(id => {
+  const settleDebt = useCallback((id, original) => {
     const debt = debts.find(d => d.id === id);
     if (!debt || debt.settled) return false;
     const now = new Date();
@@ -602,61 +742,74 @@ function App() {
     return commitLedger({
       debts: debts.map(d => d.id === id ? { ...d, settled: true, paidDate: now.toISOString() } : d),
       transactions: posted ? allTransactions : [debtSettlementTransaction(debt, now), ...allTransactions],
-    });
+    }, expectLedgerRow("debts", id, original ?? debt));
   }, [allTransactions, debts, commitLedger]);
 
   // ── Budget CRUD ──
-  const saveBudget = useCallback((cat, cap) => {
+  const saveBudget = useCallback((cat, cap, original = null) => {
     const next = budgets.some(b => b.cat === cat)
       ? budgets.map(b => b.cat === cat ? { ...b, cap } : b)
       : [...budgets, { cat, cap }];
-    return commitLedger({ budgets: next });
+    return commitLedger({ budgets: next }, expectLedgerRow("budgets", cat, original));
   }, [budgets, commitLedger]);
 
-  const deleteBudget = useCallback(cat => {
-    return commitLedger({ budgets: budgets.filter(b => b.cat !== cat) });
+  const deleteBudget = useCallback((cat, original) => {
+    return commitLedger({ budgets: budgets.filter(b => b.cat !== cat) },
+      expectLedgerRow("budgets", cat, original));
   }, [budgets, commitLedger]);
 
   // ── Goal CRUD ──
-  const saveGoal = useCallback(goal => {
+  const saveGoal = useCallback((goal, original = null) => {
     const next = goals.some(g => g.id === goal.id)
       ? goals.map(g => g.id === goal.id ? goal : g)
       : [...goals, goal];
-    return commitLedger({ goals: next });
+    return commitLedger({ goals: next }, expectLedgerRow("goals", goal.id, original));
   }, [goals, commitLedger]);
 
-  const deleteGoal = useCallback(id => {
-    return commitLedger({ goals: goals.filter(g => g.id !== id) });
+  const deleteGoal = useCallback((id, original) => {
+    return commitLedger({ goals: goals.filter(g => g.id !== id) }, expectLedgerRow("goals", id, original));
   }, [goals, commitLedger]);
 
   // ── Category management ──
   // Applies the new list, renames categories on existing transactions/budgets,
   // and reassigns transactions of deleted categories to "Khác".
-  const saveCategories = useCallback((nextList, renames = {}, removed = []) => {
-    const removedSet = new Set(removed);
-    const mapCat = (catName) => {
-      if (renames[catName]) return renames[catName];
-      if (removedSet.has(catName)) return "Khác";
-      return catName;
+  const saveCategories = useCallback((nextList, renames, removed, original, originalTemplates) => {
+    // Empty persisted categories mean built-in defaults. Never infer deletes
+    // from the live, mutable CATEGORIES map while an older modal is open.
+    const initial = original.length ? original : Object.values(DEFAULT_CATEGORIES);
+    const names = new Set(initial.map(c => c.name));
+    const removedSet = new Set(removed.filter(name => names.has(name)));
+    const mapCat = name => {
+      if (!names.has(name)) return name;
+      if (Object.prototype.hasOwnProperty.call(renames, name)) return renames[name];
+      return removedSet.has(name) ? "Khác" : name;
     };
-
-    const needsMigration = Object.keys(renames).length > 0 || removedSet.size > 0;
-    const nextTransactions = needsMigration
-      ? allTransactions.map(t => {
-          if (!t.cat || t.cat === "Thu nhập") return t;
-          const mapped = mapCat(t.cat);
-          return mapped === t.cat ? t : { ...t, cat: mapped };
-        })
-      : allTransactions;
-
-    const nextBudgets = [];
-    budgets.forEach(b => {
-      if (removedSet.has(b.cat)) return;
-      const cat = renames[b.cat] || b.cat;
-      if (!nextBudgets.some(x => x.cat === cat)) nextBudgets.push({ ...b, cat });
+    const nextTransactions = allTransactions.map(t => {
+      if (!t.cat || t.cat === "Thu nhập") return t;
+      const cat = mapCat(t.cat);
+      return cat === t.cat ? t : { ...t, cat };
     });
-
-    return commitLedger({ categories: nextList, transactions: nextTransactions, budgets: nextBudgets });
+    const nextBudgets = budgets
+      .filter(b => !removedSet.has(b.cat))
+      .map(b => ({ ...b, cat: mapCat(b.cat) }));
+    if (new Set(nextList.map(c => c.name)).size !== nextList.length ||
+        new Set(nextBudgets.map(b => b.cat)).size !== nextBudgets.length) {
+      setWriteError("conflict");
+      return false;
+    }
+    const changes = { categories: nextList, transactions: nextTransactions, budgets: nextBudgets };
+    const expected = { categories: original };
+    // The ordered template list is edited as a single value. A rename must
+    // not leave a dangling reference or replace a newer list from another tab.
+    if (removedSet.size || Object.keys(renames).length) {
+      expected.quickTemplates = originalTemplates;
+      changes.quickTemplates = originalTemplates.map(tpl => {
+        if (!tpl?.cat || tpl.type === "income") return tpl;
+        const cat = mapCat(tpl.cat);
+        return cat === tpl.cat ? tpl : { ...tpl, cat };
+      });
+    }
+    return commitLedger(changes, { expected });
   }, [allTransactions, budgets, commitLedger]);
 
   const noteProps = useNoteDraft({
@@ -667,7 +820,8 @@ function App() {
     commit: commitLedger,
   });
   const saveQuickTemplates = useCallback(
-    next => commitLedger({ quickTemplates: next }), [commitLedger]
+    (next, original, originalCategories) => commitLedger({ quickTemplates: next },
+      { expected: { quickTemplates: original, categories: originalCategories } }), [commitLedger]
   );
 
   // Filter transactions for viewed month
@@ -686,6 +840,19 @@ function App() {
   if (!authUser) return (
     <LangContext.Provider value={lang}>
       <AuthGate theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} />
+    </LangContext.Provider>
+  );
+  const legacyActions = legacyPrompt && isOwnerUser(authUser) && (
+    <LegacyLedgerPrompt key={authUser.uid + legacyPrompt} user={authUser} session={session}
+      missing={legacyPrompt === "missing"} onRetry={() => {
+        setLegacyPrompt(null);
+        setLoadedUid(null);
+        setLegacyRetry(n => n + 1);
+      }} />
+  );
+  if (legacyPrompt === "missing" && legacyActions) return (
+    <LangContext.Provider value={lang}>
+      <div className="auth-page">{legacyActions}</div>
     </LangContext.Provider>
   );
   if (loadedUid !== authUser.uid) return <AppSkeleton />;
@@ -730,6 +897,7 @@ function App() {
     onDeleteBudget:      deleteBudget,
     onSaveGoal:          saveGoal,
     onDeleteGoal:        deleteGoal,
+    categories:          ledger.categories,
     onSaveCategories:    saveCategories,
     onNavigate:          setPage,
     theme,
@@ -760,6 +928,7 @@ function App() {
         isAdmin={isOwner}
       />
       <main className="main">
+        {page === "settings" && !noteProps.notes && legacyActions}
         {(dataSource !== "remote" || writeError) && (
           <div className="data-warning" role="alert">
             <Icons.bell size={15} />

@@ -9,6 +9,10 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   const [editingCat, setEditingCat] = useState(null);
   const [editCat, setEditCat] = useState(Object.keys(CATEGORIES)[0]);
   const [editAmt, setEditAmt] = useState(800000);
+  // Store the raw cap record, not the row enriched with chart statistics.
+  // undefined = pristine, null = a category with no budget when editing began.
+  const [original, setOriginal] = useState(undefined);
+  const current = budgets.find(b => b.cat === editCat) ?? null;
   const [confirmDelete, setConfirmDelete] = useState(null);
   const formRef = useRef(null);
   const savePending = useRef(false);
@@ -51,6 +55,7 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   const totalSpent = rows.reduce((s, r) => s + r.actual, 0);
 
   const handleStartEdit = (b) => {
+    setOriginal(budgets.find(row => row.cat === b.cat) ?? null);
     setEditingCat(b.cat);
     setEditCat(b.cat);
     setEditAmt(b.cap);
@@ -58,19 +63,20 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
   };
 
   const handleCancel = () => {
+    setOriginal(undefined);
     setEditingCat(null);
     setEditCat(Object.keys(CATEGORIES)[0]);
     setEditAmt(800000);
   };
 
   const handleSave = async () => {
-    if (editAmt <= 0) return;
-    if (!await trySave(() => onSaveBudget(editCat, editAmt))) return;
+    if (editAmt <= 0 || !CATEGORIES[editCat]) return;
+    if (!await trySave(() => onSaveBudget(editCat, editAmt, original === undefined ? current : original))) return;
     handleCancel();
   };
 
   const handleDelete = async (cat) => {
-    if (!await trySave(() => onDeleteBudget(cat))) return;
+    if (!await trySave(() => onDeleteBudget(cat, confirmDelete))) return;
     setConfirmDelete(null);
     if (editingCat === cat) handleCancel();
   };
@@ -131,15 +137,22 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
               : t("Đặt mức chi tối đa hàng tháng cho từng danh mục", "Set a monthly spending cap for each category")}
           </div>
         </div>
-        {editingCat && (
+        {(editingCat || original !== undefined) && (
           <button className="btn btn-secondary" style={{ position: "absolute", top: 16, right: 20, height: 28, padding: "0 10px", fontSize: 12 }} onClick={handleCancel}>
             <Icons.x size={12} /> {t("Hủy", "Cancel")}
           </button>
         )}
+        {!saving && original !== undefined && <LedgerDraftWarning original={original} current={CATEGORIES[editCat] ? current : undefined} />}
         <div className="budget-form-grid">
           <div className="field">
             <span className="field-label">{t("Danh mục", "Category")}</span>
-            <select className="select" value={editCat} onChange={e => setEditCat(e.target.value)}>
+            <select className="select" value={editCat} disabled={saving} onChange={e => {
+              const cat = e.target.value;
+              setOriginal(budgets.find(b => b.cat === cat) ?? null);
+              setEditingCat(null);
+              setEditCat(cat);
+            }}>
+              {!CATEGORIES[editCat] && <option disabled value={editCat}>{editCat}</option>}
               {Object.values(CATEGORIES).map(c => (
                 <option key={c.name} value={c.name}>{c.emoji} {c.name}</option>
               ))}
@@ -147,9 +160,12 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
           </div>
           <div className="field">
             <span className="field-label">{t("Hạn mức / tháng", "Limit / month")}</span>
-            <MoneyInput value={editAmt} onChange={setEditAmt} />
+            <MoneyInput value={editAmt} onChange={amount => {
+              if (original === undefined) setOriginal(current);
+              setEditAmt(amount);
+            }} />
           </div>
-          <button className="btn" style={{ height: 38 }} disabled={saving} onClick={handleSave}>
+          <button className="btn" style={{ height: 38 }} disabled={saving || !CATEGORIES[editCat]} onClick={handleSave}>
             <Icons.check size={14} /> {editingCat ? t("Lưu", "Save") : t("Thêm", "Add")}
           </button>
         </div>
@@ -199,7 +215,7 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
                       <Icons.pencil size={14} />
                     </button>
                     <button className="budget-action-btn danger" title={t("Xóa", "Delete")}
-                      onClick={() => setConfirmDelete(r.cat)}>
+                      onClick={() => setConfirmDelete(budgets.find(b => b.cat === r.cat))}>
                       <Icons.trash size={14} />
                     </button>
                   </div>
@@ -231,14 +247,15 @@ function Budget({ budgets, transactions, onSaveBudget, onDeleteBudget, viewMonth
                 </span>
               </div>
 
-              {confirmDelete === r.cat && (
+              {confirmDelete?.cat === r.cat && (
                 <div className="budget-confirm">
+                  {!saving && <LedgerDraftWarning original={confirmDelete} current={budgets.find(b => b.cat === r.cat)} />}
                   <span>{t(<>Xóa ngân sách <b>{r.name}</b>?</>, <>Delete budget <b>{r.name}</b>?</>)}</span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn btn-secondary" style={{ padding: "6px 12px", fontSize: 12 }}
                       onClick={() => setConfirmDelete(null)}>{t("Hủy", "Cancel")}</button>
                     <button className="btn" style={{ padding: "6px 12px", fontSize: 12, background: "var(--c-red)" }}
-                      onClick={() => handleDelete(r.cat)}>{t("Xóa", "Delete")}</button>
+                      disabled={saving} onClick={() => handleDelete(r.cat)}>{t("Xóa", "Delete")}</button>
                   </div>
                 </div>
               )}

@@ -10,6 +10,7 @@ const GOAL_EMOJIS = ["🎯","💻","🏖️","🚗","📚","🏠","✈️","💍
 
 function GoalForm({ goal, onSave, onCancel }) {
   const t = useT();
+  const [original] = useState(goal || null);
   const [name, setName]       = useState(goal?.name    || "");
   const [emoji, setEmoji]     = useState(goal?.emoji   || "🎯");
   const [color, setColor]     = useState(goal?.color   || "#0A84FF");
@@ -19,7 +20,7 @@ function GoalForm({ goal, onSave, onCancel }) {
 
   const handleSave = () => {
     if (!name.trim() || target <= 0) return;
-    onSave({ id: goal?.id || Date.now(), name: name.trim(), emoji, color, current, target, monthly });
+    onSave({ id: original?.id ?? newLedgerId(), name: name.trim(), emoji, color, current, target, monthly }, original);
   };
 
   return (
@@ -142,7 +143,7 @@ function GoalRow({ goal, onEdit, onDelete }) {
         <button className="goal-action-btn" onClick={() => onEdit(goal)} title={t("Sửa", "Edit")}>
           <Icons.pencil size={13} />
         </button>
-        <button className="goal-action-btn danger" onClick={() => onDelete(goal.id)} title={t("Xóa", "Delete")}>
+        <button className="goal-action-btn danger" onClick={() => onDelete(goal.id, goal)} title={t("Xóa", "Delete")}>
           <Icons.trash size={13} />
         </button>
       </div>
@@ -150,7 +151,7 @@ function GoalRow({ goal, onEdit, onDelete }) {
   );
 }
 
-function Overview({ transactions, allTransactions, debts, budgets = [], goals, notes = "", quickTemplates = [], onSaveNotes, notesReadOnly, notesStatus, onRetryNotes, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
+function Overview({ transactions, allTransactions, debts, budgets = [], categories = [], goals, notes = "", quickTemplates = [], onSaveNotes, notesReadOnly, notesStatus, onRetryNotes, noteSync, onSaveQuickTemplates, viewMonth, viewYear, monthLabel, onMonthChange, openingBalance = 0, periodBalance, closingBalance, onNavigate, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onSaveBudget, onSaveGoal, onDeleteGoal, theme, onTheme, lang, onLang, catsVersion }) {
   const tr = useCallback((vi, en) => {
     if (lang === "en") return en;
     if (lang === "zh") return zhDict[en] || en;
@@ -171,7 +172,6 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
   const [editDate, setEditDate] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [debtModalOpen, setDebtModalOpen] = useState(false);
-  const [noteText, setNoteText] = useState(notes);
   const [showAddTx, setShowAddTx] = useState(false);
   const [addTxType, setAddTxType] = useState("expense");
   const [addTxDesc, setAddTxDesc] = useState("");
@@ -493,8 +493,8 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
     setIncDate(localDateKey());
   };
 
-  const handleSaveGoal = async (g) => {
-    if (await submit(onSaveGoal, g)) setEditingGoal(null);
+  const handleSaveGoal = async (g, original) => {
+    if (await submit(onSaveGoal, g, original)) setEditingGoal(null);
   };
 
   // ── Inline edit of a history transaction (floating panel beside the modal) ──
@@ -516,14 +516,14 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
       amount: editAmount,
       cat: editTx.type === "expense" ? editCat : "Thu nhập",
       date: editDate,
-    });
+    }, editTx);
     if (accepted) closeEditTx();
     else setEditTxError(tr("Chưa lưu được thay đổi.", "Couldn't save changes."));
   };
   const deleteEditTx = async () => {
     if (saving || !editTx) return;
     setEditTxError("");
-    if (await submit(onDeleteTransaction, editTx.id)) closeEditTx();
+    if (await submit(onDeleteTransaction, editTx.id, editTx)) closeEditTx();
     else setEditTxError(tr("Chưa xóa được giao dịch.", "Couldn't delete transaction."));
   };
   const editTxPanel = editTx ? (
@@ -576,6 +576,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           <span className="field-label">{tr("NGÀY", "DATE")}</span>
           <input className="input" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} />
         </div>
+        {!saving && <LedgerDraftWarning original={editTx} current={allTransactions.find(tx => tx.id === editTx.id)} />}
         {editTxError && <div className="modal-error" role="alert">{editTxError}</div>}
       </fieldset>
       <div className="tx-edit-panel-foot">
@@ -623,9 +624,9 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
             <div className={"hero-balance-value num" + (fmt(Number(closingBalance) || 0).length >= 15 ? " is-compact" : "")}>{fmt(closingBalanceAnim)}</div>
             <button
               className="hero-note-btn"
-              onClick={() => { setNoteText(notes); setNoteOpen(true); }}
-              title={tr("Ghi chú tháng", "Month note")}
-              aria-label={tr("Ghi chú tháng", "Month note")}
+              onClick={() => setNoteOpen(true)}
+              title={tr("Ghi chú tài chính", "Financial notes")}
+              aria-label={tr("Ghi chú tài chính", "Financial notes")}
             >
               <Icons.pencil size={18} />
             </button>
@@ -755,34 +756,11 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
           )}
         </div>
         {noteOpen && (
-          <Modal
-            title={tr("Ghi chú tháng này", "This month's note")}
+          <NoteDialog
+            notes={notes} noteSync={noteSync} notesStatus={notesStatus}
+            notesReadOnly={notesReadOnly} onSaveNotes={onSaveNotes}
             onClose={() => setNoteOpen(false)}
-            width={460}
-            footer={
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                <button className="btn btn-secondary" onClick={() => setNoteOpen(false)}>{tr("Hủy", "Cancel")}</button>
-                <button className="btn" disabled={notesReadOnly || typeof onSaveNotes !== "function"} onClick={() => {
-                  if (onSaveNotes(noteText) !== false) setNoteOpen(false);
-                }}>{tr("Lưu", "Save")}</button>
-              </div>
-            }
-          >
-            <textarea
-              style={{
-                width: "100%", minHeight: 140, resize: "vertical",
-                background: "var(--surface-2)", border: "0.5px solid var(--border)",
-                borderRadius: "var(--r-md)", padding: "10px 12px",
-                fontSize: 14, color: "var(--text)", outline: "none",
-                fontFamily: "inherit", lineHeight: 1.6, boxSizing: "border-box",
-              }}
-              placeholder={tr("Ghi chú nhanh về tháng này…", "Quick note about this month…")}
-              readOnly={notesReadOnly || typeof onSaveNotes !== "function"}
-              value={noteText}
-              onChange={e => setNoteText(e.target.value)}
-            />
-            <NoteSaveStatus status={noteText === notes ? notesStatus || "idle" : "draft"} readOnly={notesReadOnly || typeof onSaveNotes !== "function"} onRetry={onRetryNotes} />
-          </Modal>
+          />
         )}
         {debtModalOpen && (
           <Modal
@@ -817,6 +795,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
         )}
         {editingTemplates && (
           <QuickTemplateModal
+            categories={categories}
             templates={quickTemplates}
             onSave={onSaveQuickTemplates}
             onClose={() => setEditingTemplates(false)}
@@ -1228,6 +1207,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
         }).sort((a, b) => b.pct - a.pct);
         const budgetedCats = new Set(budgets.map(b => b.cat));
         const availableCats = Object.values(CATEGORIES).filter(c => !budgetedCats.has(c.name) && c.name !== "Trả nợ");
+        const staleBudget = addingBudget && newBudgetCat && !availableCats.some(c => c.name === newBudgetCat);
         return (
           <Modal
             title={tr("Ngân sách", "Budget")}
@@ -1241,7 +1221,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                 onClick={() => {
                   setAddingBudget(a => !a);
                   setNewBudgetCap(0);
-                  if (availableCats.length > 0) setNewBudgetCat(availableCats[0].name);
+                  setNewBudgetCat(availableCats[0]?.name || "");
                 }}
                 disabled={saving}
                 title={tr("Thêm ngân sách", "Add budget")}
@@ -1254,7 +1234,8 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
               {addingBudget && (
                 <fieldset disabled={saving} style={{ minWidth: 0, margin: 0, padding: "14px 16px", background: "var(--surface-2)", border: "0.5px solid var(--border)", borderRadius: "var(--r-lg)", display: "flex", flexDirection: "column", gap: 12 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{tr("Thêm ngân sách mới", "Add new budget")}</div>
-                  {availableCats.length === 0 ? (
+                  {staleBudget && !saving && <LedgerDraftWarning original={newBudgetCat} current={null} />}
+                  {availableCats.length === 0 && !staleBudget ? (
                     <div style={{ fontSize: 13, color: "var(--text-3)" }}>{tr("Tất cả danh mục đã có ngân sách.", "All categories already have a budget.")}</div>
                   ) : (
                     <>
@@ -1262,6 +1243,7 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                         <div className="field" style={{ flex: 1 }}>
                           <span className="field-label">{tr("Danh mục", "Category")}</span>
                           <select className="input" value={newBudgetCat} onChange={e => setNewBudgetCat(e.target.value)} style={{ cursor: "pointer" }}>
+                            {staleBudget && <option disabled value={newBudgetCat}>{newBudgetCat}</option>}
                             {availableCats.map(c => (
                               <option key={c.name} value={c.name}>{c.emoji} {c.name}</option>
                             ))}
@@ -1274,10 +1256,10 @@ function Overview({ transactions, allTransactions, debts, budgets = [], goals, n
                       </div>
                       <div style={{ display: "flex", gap: 8 }}>
                         <button className="btn" style={{ flex: 1, height: 38 }}
-                          disabled={saving || !newBudgetCat || newBudgetCap <= 0}
+                          disabled={saving || staleBudget || !newBudgetCat || newBudgetCap <= 0}
                           onClick={async () => {
-                            if (saving || !newBudgetCat || newBudgetCap <= 0) return;
-                            if (!await submit(onSaveBudget, newBudgetCat, newBudgetCap)) return;
+                            if (saving || staleBudget || !newBudgetCat || newBudgetCap <= 0) return;
+                            if (!await submit(onSaveBudget, newBudgetCat, newBudgetCap, null)) return;
                             setAddingBudget(false);
                             setNewBudgetCap(0);
                           }}>
